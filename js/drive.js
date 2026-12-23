@@ -1,0 +1,505 @@
+import { validateHistoryData } from './state.js';
+
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
+
+export class TokenExpiredError extends Error {
+  constructor(message = '액세스 토큰이 만료되었거나 연결되지 않았습니다.') {
+    super(message);
+    this.name = 'TokenExpiredError';
+    this.status = 401;
+  }
+}
+
+export class DriveFilePermissionError extends Error {
+  constructor(
+    message = '기존 play_history.json 파일에 대한 쓰기 권한(drive.file)이 없습니다.',
+    status = 403
+  ) {
+    super(message);
+    this.name = 'DriveFilePermissionError';
+    this.status = status;
+  }
+}
+
+export class HistoryCorruptedError extends Error {
+  constructor(message = 'play_history.json 파일이 손상되었거나 형식이 올바르지 않습니다.') {
+    super(message);
+    this.name = 'HistoryCorruptedError';
+  }
+}
+
+export class MultipleHistoryFilesError extends Error {
+  constructor(files = []) {
+    super(`폴더 안에 play_history.json 파일이 ${files.length}개 존재합니다.`);
+    this.name = 'MultipleHistoryFilesError';
+    this.files = files;
+  }
+}
+
+export class RetryableDriveError extends Error {
+  constructor(message = '일시적인 네트워크 또는 Google Drive 오류가 발생했습니다.', status = 0) {
+    super(message);
+    this.name = 'RetryableDriveError';
+    this.status = status;
+  }
+}
+
+export class DriveApiError extends Error {
+  constructor(message = 'Google Drive API 요청에 실패했습니다.', status = 0) {
+    super(message);
+    this.name = 'DriveApiError';
+    this.status = status;
+  }
+}
+
+/**
+ * Separates direct folder children into MP3 audio entries and history JSON entries.
+ * Excludes subfolders and Drive shortcuts.
+ * @param {Array<{ id: string, name: string, mimeType?: string }>} files
+ * @param {string} [historyFilename]
+ */
+export function classifyFolderEntries(files, historyFilename = 'play_history.json') {
+  const mp3Files = [];
+  const historyFiles = [];
+
+  if (!Array.isArray(files)) {
+    return { mp3Files, historyFiles };
+  }
+
+  for (const file of files) {
+    if (!file || typeof file.id !== 'string' || typeof file.name !== 'string') continue;
+    const mimeType = typeof file.mimeType === 'string' ? file.mimeType : '';
+    if (mimeType === FOLDER_MIME || mimeType === SHORTCUT_MIME) continue;
+
+    if (file.name === historyFilename) {
+      historyFiles.push({ id: file.id, name: file.name, mimeType });
+      continue;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    const isMp3 =
+      lowerName.endsWith('.mp3') || mimeType === 'audio/mpeg' || mimeType === 'audio/mp3';
+    if (isMp3) {
+      mp3Files.push({ id: file.id, name: file.name, mimeType });
+    }
+  }
+
+  return { mp3Files, historyFiles };
+}
+
+function escapeDriveQueryValue(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function waitForGlobal(predicate, timeoutMs = 10000, intervalMs = 100) {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const check = () => {
+      if (predicate()) {
+        resolve();
+        return;
+      }
+      if (Date.now() - start >= timeoutMs) {
+        reject(new Error('Google API 스크립트를 불러오지 못했습니다. 네트워크를 확인해 주세요.'));
+        return;
+      }
+      setTimeout(check, intervalMs);
+    };
+    check();
+  });
+}
+
+function buildMultipartBody(metadata, jsonBody, boundary) {
+  return (
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${jsonBody}\r\n` +
+    `--${boundary}--`
+  );
+}
+
+/**
+ * Manages Google Identity Services (GIS) OAuth 2.0 access tokens strictly in memory.
+ * Never persists tokens to localStorage, sessionStorage, or IndexedDB.
+ */
+export class AuthManager {
+  constructor() {
+    this.tokenClient = null;
+    this.accessToken = null;
+    this.expiresAt = 0;
+    this.scopes = [];
+    this._pendingResolve = null;
+    this._pendingReject = null;
+  }
+
+  async init(clientId, scopes) {
+    this.scopes = Array.isArray(scopes) ? [...scopes] : [];
+    await waitForGlobal(() => Boolean(globalThis.google?.accounts?.oauth2?.initTokenClient));
+
+    this.tokenClient = globalThis.google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: this.scopes.join(' '),
+      callback: (response) => this._handleTokenResponse(response),
+      error_callback: (err) => this._handleNonOAuthError(err),
+    });
+  }
+
+  _handleTokenResponse(response) {
+    const resolve = this._pendingResolve;
+    const reject = this._pendingReject;
+    this._pendingResolve = null;
+    this._pendingReject = null;
+
+    if (!response || response.error) {
+      const code = response?.error || 'unknown_error';
+      const detail = response?.error_description || '';
+      reject?.(
+        new Error(
+          code === 'access_denied'
+            ? 'Google Drive 권한 승인이 취소되었습니다.'
+            : `Google 인증 오류(${code})${detail ? `: ${detail}` : ''}`
+        )
+      );
+      return;
+    }
+
+    const oauth2 = globalThis.google?.accounts?.oauth2;
+    if (oauth2?.hasGrantedAllScopes && this.scopes.length > 0) {
+      const grantedAll = oauth2.hasGrantedAllScopes(response, ...this.scopes);
+      if (!grantedAll) {
+        this.markExpired();
+        reject?.(
+          new Error(
+            '음원 읽기(drive.readonly)와 기록 저장(drive.file) 권한을 모두 허용해야 합니다.'
+          )
+        );
+        return;
+      }
+    }
+
+    const expiresInSec = Number(response.expires_in) || 3600;
+    this.accessToken = response.access_token;
+    this.expiresAt = Date.now() + expiresInSec * 1000;
+    resolve?.({ accessToken: this.accessToken, expiresIn: expiresInSec });
+  }
+
+  _handleNonOAuthError(err) {
+    const reject = this._pendingReject;
+    this._pendingResolve = null;
+    this._pendingReject = null;
+
+    if (err?.type === 'popup_failed_to_open') {
+      reject?.(new Error('로그인 팝업이 차단되었습니다. 브라우저 팝업 차단을 해제하고 다시 시도해 주세요.'));
+      return;
+    }
+    if (err?.type === 'popup_closed') {
+      reject?.(new Error('Google 로그인 창이 닫혀 연결이 취소되었습니다.'));
+      return;
+    }
+    reject?.(new Error('Google 인증 팝업을 처리하는 중 오류가 발생했습니다.'));
+  }
+
+  /**
+   * Must be invoked directly from a user gesture (click handler).
+   * @param {{ prompt?: string }} [options]
+   */
+  requestAccessToken({ prompt = '' } = {}) {
+    if (!this.tokenClient) {
+      return Promise.reject(new Error('Google 인증 클라이언트가 아직 초기화되지 않았습니다.'));
+    }
+    if (this._pendingReject) {
+      this._pendingReject(new Error('이전 로그인 요청이 새 요청으로 대체되었습니다.'));
+      this._pendingResolve = null;
+      this._pendingReject = null;
+    }
+    return new Promise((resolve, reject) => {
+      this._pendingResolve = resolve;
+      this._pendingReject = reject;
+      this.tokenClient.requestAccessToken({ prompt });
+    });
+  }
+
+  getValidToken() {
+    if (!this.accessToken) return null;
+    if (Date.now() >= this.expiresAt - 30_000) {
+      this.markExpired();
+      return null;
+    }
+    return this.accessToken;
+  }
+
+  markExpired() {
+    this.accessToken = null;
+    this.expiresAt = 0;
+  }
+}
+
+/**
+ * Opens the Google Picker dialog configured for folder selection under `drive.file`.
+ * `appId` (numeric Google Cloud Project Number) is REQUIRED so subsequent
+ * `files.create` calls into the selected folder succeed under `drive.file`.
+ *
+ * @param {{ accessToken: string, apiKey: string, appId: string }} options
+ * @returns {Promise<{ id: string, name: string } | null>}
+ */
+export async function openFolderPicker({ accessToken, apiKey, appId }) {
+  if (!accessToken) {
+    throw new TokenExpiredError();
+  }
+  if (!appId) {
+    throw new Error('Google Cloud 프로젝트 번호(APP_ID)를 확인할 수 없습니다. js/config.js를 확인해 주세요.');
+  }
+
+  await waitForGlobal(() => Boolean(globalThis.gapi?.load));
+  await new Promise((resolve, reject) => {
+    globalThis.gapi.load('picker', {
+      callback: () => resolve(),
+      onerror: () => reject(new Error('Google Picker API를 불러오지 못했습니다.')),
+      timeout: 10000,
+      ontimeout: () => reject(new Error('Google Picker API 로드가 시간 초과되었습니다.')),
+    });
+  });
+
+  return new Promise((resolve) => {
+    const pickerApi = globalThis.google.picker;
+    const docsView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true)
+      .setMode(pickerApi.DocsViewMode.LIST);
+
+    const picker = new pickerApi.PickerBuilder()
+      .setAppId(appId)
+      .setDeveloperKey(apiKey)
+      .setOAuthToken(accessToken)
+      .setOrigin(window.location.origin)
+      .addView(docsView)
+      .setCallback((data) => {
+        const action = data?.[pickerApi.Response.ACTION];
+        if (action === pickerApi.Action.PICKED) {
+          const doc = data?.[pickerApi.Response.DOCUMENTS]?.[0];
+          if (doc) {
+            resolve({
+              id: doc[pickerApi.Document.ID],
+              name: doc[pickerApi.Document.NAME] || '선택된 폴더',
+            });
+            return;
+          }
+        }
+        if (action === pickerApi.Action.CANCEL) {
+          resolve(null);
+        }
+      })
+      .build();
+
+    picker.setVisible(true);
+  });
+}
+
+/**
+ * Minimal Google Drive API v3 REST client using Authorization Bearer headers.
+ */
+export class DriveClient {
+  constructor({
+    getAccessToken,
+    fetchFn = globalThis.fetch.bind(globalThis),
+    historyFilename = 'play_history.json',
+  }) {
+    this.getAccessToken = getAccessToken;
+    this.fetchFn = fetchFn;
+    this.historyFilename = historyFilename;
+  }
+
+  _requireToken() {
+    const token = this.getAccessToken?.();
+    if (!token) {
+      throw new TokenExpiredError();
+    }
+    return token;
+  }
+
+  async _fetchWithHandling(url, options = {}, { permissionAsDriveFileError = false } = {}) {
+    const token = this._requireToken();
+    const headers = new Headers(options.headers || {});
+    headers.set('Authorization', `Bearer ${token}`);
+
+    let response;
+    try {
+      response = await this.fetchFn(url, { ...options, headers });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      throw new RetryableDriveError(err?.message || '네트워크 연결에 실패했습니다.', 0);
+    }
+
+    if (response.ok) return response;
+
+    if (response.status === 401) {
+      throw new TokenExpiredError();
+    }
+    if (permissionAsDriveFileError && (response.status === 403 || response.status === 404)) {
+      throw new DriveFilePermissionError(
+        `play_history.json 쓰기 권한 오류(HTTP ${response.status}): 수동 업로드/복사된 파일은 drive.file 권한으로 수정할 수 없습니다.`,
+        response.status
+      );
+    }
+    if (response.status === 429 || response.status >= 500) {
+      throw new RetryableDriveError(
+        `Google Drive 일시적 오류(HTTP ${response.status})`,
+        response.status
+      );
+    }
+
+    let detail = '';
+    try {
+      const text = await response.text();
+      if (text) detail = `: ${text.slice(0, 180)}`;
+    } catch {
+      // Ignore body read failures on error responses.
+    }
+    throw new DriveApiError(
+      `Google Drive API 오류(HTTP ${response.status})${detail}`,
+      response.status
+    );
+  }
+
+  /**
+   * Lists ALL non-trashed direct children of `folderId` by following every `nextPageToken`.
+   * If any page fails, rejects immediately without returning partial data.
+   * @param {string} folderId
+   */
+  async fetchFolderSnapshot(folderId) {
+    const escapedId = escapeDriveQueryValue(folderId);
+    const query = `'${escapedId}' in parents and trashed = false`;
+    const allFiles = [];
+    let pageToken = '';
+
+    do {
+      const params = new URLSearchParams({
+        q: query,
+        pageSize: '1000',
+        fields: 'nextPageToken,files(id,name,mimeType)',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true',
+      });
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
+
+      const url = `https://www.googleapis.com/drive/v3/files?${params.toString()}`;
+      const response = await this._fetchWithHandling(url, { method: 'GET' });
+      const data = await response.json();
+
+      if (!data || !Array.isArray(data.files)) {
+        throw new RetryableDriveError('폴더 목록 응답 형식이 올바르지 않습니다.', response.status);
+      }
+
+      allFiles.push(...data.files);
+      pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
+    } while (pageToken);
+
+    return classifyFolderEntries(allFiles, this.historyFilename);
+  }
+
+  /**
+   * Downloads and validates `play_history.json`.
+   * Throws `HistoryCorruptedError` if JSON parsing or schema validation fails.
+   * @param {string} fileId
+   * @param {string} [expectedFolderId]
+   */
+  async downloadHistoryJson(fileId, expectedFolderId = null) {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+    const response = await this._fetchWithHandling(
+      url,
+      { method: 'GET' },
+      { permissionAsDriveFileError: true }
+    );
+
+    const rawText = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new HistoryCorruptedError('play_history.json의 JSON 구문이 손상되었습니다.');
+    }
+
+    const validation = validateHistoryData(parsed, expectedFolderId);
+    if (!validation.valid) {
+      throw new HistoryCorruptedError(`play_history.json 형식 오류: ${validation.reason}`);
+    }
+
+    return parsed;
+  }
+
+  /**
+   * Creates a new `play_history.json` inside `folderId` via multipart upload.
+   * @param {string} folderId
+   * @param {object} state
+   * @returns {Promise<{ id: string, name: string }>}
+   */
+  async createHistoryFile(folderId, state) {
+    const boundary = `setshuffle_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const metadata = {
+      name: this.historyFilename,
+      mimeType: 'application/json',
+      parents: [folderId],
+    };
+    const body = buildMultipartBody(metadata, JSON.stringify(state, null, 2), boundary);
+    const url =
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name&supportsAllDrives=true';
+
+    const response = await this._fetchWithHandling(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body,
+      },
+      { permissionAsDriveFileError: true }
+    );
+
+    return response.json();
+  }
+
+  /**
+   * Updates an existing app-owned `play_history.json` content via `uploadType=media`.
+   * Throws `DriveFilePermissionError` on HTTP 403/404.
+   * @param {string} fileId
+   * @param {object} state
+   */
+  async updateHistoryFile(fileId, state) {
+    const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id&supportsAllDrives=true`;
+    const response = await this._fetchWithHandling(
+      url,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify(state, null, 2),
+      },
+      { permissionAsDriveFileError: true }
+    );
+
+    return response.json();
+  }
+
+  /**
+   * Downloads an MP3 track binary using Authorization Bearer header ONLY.
+   * @param {string} fileId
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<Blob>}
+   */
+  async downloadTrackBlob(fileId, signal) {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+    const response = await this._fetchWithHandling(url, {
+      method: 'GET',
+      signal,
+    });
+    return response.blob();
+  }
+}

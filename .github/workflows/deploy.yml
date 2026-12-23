@@ -1,0 +1,124 @@
+name: Deploy SetShuffle to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run automated tests
+        run: node --test tests/state.test.js tests/sync.test.js
+
+      - name: Stage static site and generate js/config.js from Secrets
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GOOGLE_APP_ID: ${{ secrets.GOOGLE_APP_ID }}
+        run: |
+          rm -rf _site
+          mkdir -p _site/js
+          cp index.html styles.css _site/
+          cp js/app.js js/drive.js js/player.js js/state.js js/storage.js _site/js/
+
+          node <<'EOF'
+          const fs = require('node:fs');
+
+          const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+          const apiKey = (process.env.GOOGLE_API_KEY || '').trim();
+          const appId = (process.env.GOOGLE_APP_ID || '').trim();
+
+          if (!clientId) {
+            console.error('Missing required GitHub Actions Secret: GOOGLE_CLIENT_ID');
+            process.exit(1);
+          }
+          if (!apiKey) {
+            console.error('Missing required GitHub Actions Secret: GOOGLE_API_KEY');
+            process.exit(1);
+          }
+
+          const content = `// Generated automatically by GitHub Actions during Pages deployment.
+          export const CONFIG = Object.freeze({
+            CLIENT_ID: ${JSON.stringify(clientId)},
+            API_KEY: ${JSON.stringify(apiKey)},
+            APP_ID: ${JSON.stringify(appId)},
+            SCOPES: Object.freeze([
+              'https://www.googleapis.com/auth/drive.readonly',
+              'https://www.googleapis.com/auth/drive.file',
+            ]),
+            HISTORY_FILENAME: 'play_history.json',
+            DB_NAME: 'setshuffle_db',
+            DB_VERSION: 1,
+          });
+
+          export function extractProjectNumber(value) {
+            if (typeof value !== 'string') return '';
+            const match = value.trim().match(/^(\\d+)-/);
+            return match ? match[1] : '';
+          }
+
+          export function getEffectiveAppId(config = CONFIG) {
+            const explicit = typeof config.APP_ID === 'string' ? config.APP_ID.trim() : '';
+            if (explicit) return explicit;
+            return extractProjectNumber(config.CLIENT_ID);
+          }
+
+          export function isConfigReady(config = CONFIG) {
+            const cid = typeof config.CLIENT_ID === 'string' ? config.CLIENT_ID.trim() : '';
+            const key = typeof config.API_KEY === 'string' ? config.API_KEY.trim() : '';
+            const aid = getEffectiveAppId(config);
+            if (!cid || !key || !aid) return false;
+            if (cid.includes('YOUR_GOOGLE_') || key.includes('YOUR_GOOGLE_')) return false;
+            return true;
+          }
+          `;
+
+          const normalized = content
+            .split('\n')
+            .map((line) => line.replace(/^          /, ''))
+            .join('\n');
+
+          fs.writeFileSync('_site/js/config.js', normalized, 'utf8');
+          EOF
+
+          for file in _site/js/*.js; do
+            node --check "$file"
+          done
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

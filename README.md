@@ -1,0 +1,179 @@
+# SetShuffle — Google Drive 랜덤 MP3 플레이어
+
+별도 백엔드 없이 **HTML / CSS / 순수 JavaScript (ES Modules)**로 구현해 GitHub Pages에 정적 배포하는 모바일 우선 Google Drive 랜덤 MP3 플레이어입니다.
+
+현재 **SET**에 포함된 모든 MP3를 한 번씩 끝까지(`ended`) 들어야 다음 SET으로 넘어가며, 진행 상황은 기기(IndexedDB)와 폴더 안의 `play_history.json`에 저장됩니다.
+
+---
+
+## 주요 기능 및 규칙
+
+- **SET 기반 Fisher-Yates 셔플**
+  - SET 시작 시 한 번만 `queue`를 생성하고 저장합니다.
+  - 앱을 닫거나 새로고침하면 IndexedDB에 저장된 `queue[0]`을 처음부터 다시 보여 주고, Google 연결 후 재생을 이어갑니다.
+  - 완료한 곡은 `set_ids`에서 `queue`를 뺀 값으로만 계산하며 별도 완료 필드를 중복 저장하지 않습니다.
+  - MP3가 0개이면 SET을 만들거나 `set_number`를 올리지 않습니다.
+- **엄격한 재생/완료 규칙**
+  - `<audio>`의 네이티브 `ended` 이벤트가 `queue[0]`에 대해 발생했을 때만 `play_count + 1` 처리합니다.
+  - 재생 막대는 **표시 전용**이며, Media Session 잠금 화면 컨트롤에서도 탐색(`seekto`, `seekbackward`, `seekforward`)을 `null`로 비활성화합니다. (일부 OS 잠금 화면 자체 스크러버에 대응하는 `seeking` 소프트 가드 포함)
+  - **다음 곡**: 횟수 증가 없이 현재 곡을 `queue` 맨 뒤로 이동합니다(1곡 남으면 처음부터 재생).
+  - **이전 곡**: `isReplayingPrevious` 플래그를 켜서 직전 곡을 다시 듣기만 합니다. 이전 곡 재생이 끝나 `ended`가 발생해도 완료 처리(`finishTrack`)를 실행하지 않고 즉시 `queue[0]`을 처음부터 재생합니다.
+  - 최초 재생은 반드시 사용자가 재생 버튼을 눌러 시작합니다.
+- **폴더 동기화 & `play_history.json` 보호**
+  - 선택한 폴더 바로 아래의 MP3만 대상이며 하위 폴더는 제외합니다.
+  - `files.list`에 `trashed = false`를 적용하고 `nextPageToken`이 없을 때까지 전체 페이지를 조회합니다. 중간 페이지가 실패하면 기존 상태를 유지합니다.
+  - `play_history.json`이 손상되었거나 2개 이상이면 덮어쓰지 않고 사용자에게 알립니다.
+  - 수동 업로드/복사한 기존 `play_history.json` 때문에 `drive.file` 쓰기 오류(`403`/`404`)가 발생하면 덮어쓰지 않고 원인 및 해결 방법(기존 파일 이름 변경/이동 후 앱이 새로 생성)을 화면에 안내합니다.
+- **IndexedDB 선저장 & 비동기 직렬 업로드**
+  - 상태 변경 시 먼저 IndexedDB에 저장한 뒤 Drive에 순서대로 하나씩 백그라운드 업로드합니다(다음 곡 재생을 막지 않음).
+  - 업로드 실패/오프라인 시 지수 백오프 재시도 및 `online` 이벤트 복구를 수행합니다.
+  - `revision` 충돌 시 덮어쓰지 않고 로컬/원격 비교 모달과 **JSON 백업 다운로드 버튼**을 제공합니다.
+  - **액세스 토큰은 메모리에만 보관**하며 `Client Secret`은 절대 사용하지 않습니다.
+
+---
+
+## 파일 구조
+
+```text
+15-set_shuffle/
+├── .github/
+│   └── workflows/
+│       └── deploy.yml  # GitHub Actions 테스트 + Secrets 기반 Pages 자동 배포
+├── .gitignore          # js/config.js 등 로컬 설정 파일 커밋 제외
+├── index.html          # 세로 한 페이지 UI 마크업
+├── styles.css          # 모바일 세로 반응형 스타일
+├── js/
+│   ├── config.example.js # 설정 템플릿 (저장소 포함)
+│   ├── config.js       # 로컬 전용 설정 파일 (.gitignore 제외, CI에서 자동 생성)
+│   ├── state.js        # 순수 함수 상태 로직 모듈 (DOM/네트워크/스토리지 무의존)
+│   ├── drive.js        # GIS 인증, Google Picker, Drive API v3 연동 모듈
+│   ├── storage.js      # IndexedDB 저장소 + 직렬 업로드/충돌 복구 큐
+│   ├── player.js       # 오디오 재생, 프리페치/Blob 해제, Media Session, UI 렌더링
+│   └── app.js          # 모듈 간 오케스트레이션
+├── tests/
+│   ├── state.test.js   # 상태 로직 자동 테스트 (node --test)
+│   └── sync.test.js    # 저장/업로드/충돌/만료/권한 오류 자동 테스트 (node --test)
+└── README.md
+```
+
+---
+
+## Google Cloud Console 설정
+
+1. **프로젝트 생성 및 프로젝트 번호 확인**
+   - [Google Cloud Console](https://console.cloud.google.com/)에서 새 프로젝트를 만듭니다.
+   - 대시보드의 **프로젝트 번호(숫자)**를 메모해 둡니다(Google Picker `setAppId`에 사용).
+2. **API 사용 설정**
+   - **API 및 서비스 → 라이브러리**에서 아래 두 API를 활성화합니다.
+     - **Google Drive API**
+     - **Google Picker API**
+3. **OAuth 동의 화면 구성**
+   - 사용자 유형: **외부(External)**
+   - 앱 이름, 지원 이메일, 개발자 연락처 이메일 입력
+   - 데이터 액세스(범위)에 아래 두 스코프를 추가합니다.
+     - `https://www.googleapis.com/auth/drive.readonly` (음원 읽기 — 제한 권한)
+     - `https://www.googleapis.com/auth/drive.file` (앱이 만든 `play_history.json` 읽기/쓰기)
+   - 게시 상태를 **테스트(Testing)**로 유지하고 **테스트 사용자**에 본인 Google 계정을 등록합니다(최대 100명).
+4. **OAuth 2.0 클라이언트 ID 생성**
+   - **API 및 서비스 → 사용자 인증 정보 → 사용자 인증 정보 만들기 → OAuth 클라이언트 ID**
+   - 애플리케이션 유형: **웹 애플리케이션**
+   - **승인된 JavaScript 원본**에 실행/배포 주소를 추가합니다.
+     - 로컬 테스트 예: `http://localhost:8080`
+     - GitHub Pages 예: `https://<github-username>.github.io` *(경로 `/repo-name` 제외, origin만 입력)*
+   - 발급된 **클라이언트 ID**만 복사합니다. (**Client Secret은 절대 프론트엔드 코드에 넣지 마세요.**)
+5. **API 키 생성 (Google Picker용)**
+   - **사용자 인증 정보 만들기 → API 키**
+   - 보안을 위해 키 제한을 설정합니다.
+     - 애플리케이션 제한사항: **웹사이트** (`http://localhost:8080/*`, `https://<github-username>.github.io/*`)
+     - API 제한사항: **Google Picker API**만 선택
+
+---
+
+## 로컬 설정 (`js/config.js`)
+
+`js/config.js`는 `.gitignore`에 포함되어 있어 Git 저장소에는 커밋되지 않습니다. 로컬에서 실행할 때는 [js/config.example.js](./js/config.example.js)를 복사해 `js/config.js`를 만들고 값을 입력하세요.
+
+```bash
+cp js/config.example.js js/config.js
+```
+
+```js
+export const CONFIG = Object.freeze({
+  CLIENT_ID: '123456789012-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.apps.googleusercontent.com',
+  API_KEY: 'AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+  APP_ID: '', // 비워 두면 CLIENT_ID 앞 숫자(프로젝트 번호)를 자동 추출합니다.
+  ...
+});
+```
+
+> `drive.file` 권한으로 Google Picker에서 선택한 폴더에 `play_history.json`을 생성하려면 **Google Cloud 프로젝트 번호(`setAppId`)**가 반드시 필요합니다. OAuth 클라이언트 ID가 `<프로젝트번호>-...` 형식이 아니면 `APP_ID`에 직접 숫자를 입력하세요.
+
+---
+
+## 제한(`drive.readonly`) 권한 공개 배포 시 검증 절차
+
+`https://www.googleapis.com/auth/drive.readonly`는 Google의 **제한(Restricted) 권한**입니다.
+
+- **개인/소수 사용**: OAuth 동의 화면을 **테스트(Testing)** 상태로 두고 테스트 사용자(최대 100명)에 본인 계정을 등록하면 별도 심사 없이 사용할 수 있습니다.
+- **불특정 다수 공개 배포(Production)**:
+  1. **Google OAuth 앱 검증 제출**: 도메인 소유권 확인, 개인정보처리방침 URL, 브랜드 정보, `drive.readonly` 사용 사유 및 실제 동작 시연 영상 제출.
+  2. **CASA (Cloud Application Security Assessment) Tier 2 보안 평가**: Google 지정 평가 기관을 통한 보안 점검(SAQ/DAST 등) 완료 및 확인서(LoV) 발급.
+  3. **연례 갱신**: 제한 권한을 계속 요청하는 동안 매년 재검증을 갱신해야 합니다.
+
+---
+
+## 배포 방법 (GitHub Pages + GitHub Actions Secrets)
+
+`js/config.js`를 Git 저장소에 올리지 않고도 모바일에서 별도 입력 없이 쓸 수 있도록 [.github/workflows/deploy.yml](./.github/workflows/deploy.yml)이 자동 배포를 처리합니다.
+
+1. GitHub 저장소 **Settings → Secrets and variables → Actions → New repository secret**에서 아래 시크릿을 등록합니다.
+   - `GOOGLE_CLIENT_ID` *(필수)*: OAuth 2.0 웹 클라이언트 ID
+   - `GOOGLE_API_KEY` *(필수)*: Google Picker용 API 키
+   - `GOOGLE_APP_ID` *(선택)*: Google Cloud 프로젝트 번호(숫자). 비워 두면 `GOOGLE_CLIENT_ID` 앞 숫자에서 자동 추출합니다.
+2. 저장소 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 변경합니다.
+3. `main` 브랜치에 푸시하거나 **Actions → Deploy SetShuffle to GitHub Pages → Run workflow**로 수동 실행합니다.
+   - 워크플로가 자동 테스트(`node --test`)를 통과하면 `_site/js/config.js`를 생성하고 GitHub Pages로 배포합니다.
+4. 발급된 `https://<github-username>.github.io/<repo-name>/`로 접속해 사용합니다.
+
+> **보안 참고**: Git 저장소와 커밋 이력에는 키가 남지 않지만, 배포된 웹 페이지의 브라우저 JavaScript 파일(`_site/js/config.js`)에는 실행 특성상 값이 포함됩니다. 따라서 Google Cloud Console의 **승인된 JavaScript 원본**, **API 키 제한(웹사이트 + Google Picker API만 허용)**, **OAuth 테스트 사용자 제한**을 반드시 함께 설정하세요.
+
+로컬 테스트 시에는 정적 HTTP 서버로 실행하세요(`file://`에서는 ES Module 및 GIS/Picker가 동작하지 않습니다).
+
+```bash
+python -m http.server 8080
+# 브라우저에서 http://localhost:8080 접속
+```
+
+---
+
+## 자동 테스트 실행
+
+Node.js 내장 테스트 러너를 사용합니다(외부 패키지 설치 불필요).
+
+```bash
+node --test tests/state.test.js tests/sync.test.js
+```
+
+검증 항목:
+- 3곡 폴더의 SET당 정확히 1회 완료 및 즉시 다음 SET 전환
+- 건너뛰기 및 이전 곡(`isReplayingPrevious`) 시 횟수/`queue` 불변
+- `ended` 중복 호출 방어 (2곡 이상)
+- 1곡 폴더 및 0곡 폴더
+- SET 도중 파일 추가, 삭제(현재 곡 삭제 및 `queue` 고갈로 즉시 다음 SET 전환 포함), 이름 변경
+- 새로고침 후 저장소 복원(`queue` 순서 및 `set_number` 유지)
+- 직렬 업로드, 업로드 실패 재시도, 오프라인 저장 후 온라인 복구
+- 토큰 만료(401) 후 진행 유지 및 재연결 재개
+- `revision` 충돌 감지, 덮어쓰기 중단, 비선택 쪽 JSON 백업 생성
+- `files.list` 페이징 중간 실패 시 불완전 목록 차단
+- 수동 `play_history.json` 쓰기 `403`/`404` 권한 오류 분기
+- 손상된 `play_history.json` 및 2개 이상 중복 파일 감지
+
+---
+
+## 알려진 한계
+
+1. **동시 다기기 사용 미지원**: `revision` 기반 낙관적 충돌 감지와 수동 선택/JSON 백업은 제공하지만, Drive API 특성상 서버 원자적 잠금은 없습니다.
+2. **새로고침 시 재연결 필요**: 보안을 위해 액세스 토큰을 메모리에만 저장하므로 페이지를 새로고침하면 진행 상황은 IndexedDB에서 즉시 복원되지만, 음원 재생과 Drive 동기화를 위해 **Google 연결 / 다시 연결** 버튼을 다시 눌러야 합니다.
+3. **모바일 화면 잠금 상태 연속 재생**: 다음 곡 Blob을 미리 받아 두고 `ended` 시 즉시 전환하도록 구현했지만, iOS Safari / Android Chrome의 백그라운드 정책에 따라 화면이 잠긴 상태에서 다음 곡으로 자동 넘어가지 않을 수 있습니다. **실기기 테스트로 확인하기 전에는 동작을 보장하지 않습니다.**
+4. **iOS Safari 볼륨 제한**: iOS에서는 `HTMLAudioElement.volume`이 읽기 전용(`1` 고정)이므로 기능 감지 후 볼륨 슬라이더를 자동으로 숨깁니다.
+5. **잠금 화면 탐색 UI**: Media Session의 `seekto`/`seekbackward`/`seekforward`를 `null`로 비활성화하고 `seeking` 소프트 가드를 적용했지만, 일부 OS는 잠금 화면에 기본 타임라인을 표시할 수 있습니다.

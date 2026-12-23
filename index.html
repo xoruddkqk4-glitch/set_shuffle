@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <title>SetShuffle — Google Drive 랜덤 MP3 플레이어</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <script src="https://apis.google.com/js/api.js" async defer></script>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="top-bar">
+        <div class="brand-row">
+          <div class="brand">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <h1 class="brand-title">SetShuffle</h1>
+          </div>
+          <span id="sync-badge" class="sync-badge badge-idle" role="status" aria-live="polite">
+            대기
+          </span>
+        </div>
+
+        <div class="folder-row">
+          <div class="folder-meta">
+            <span class="folder-label">폴더</span>
+            <span id="folder-name" class="folder-name">선택된 폴더 없음</span>
+          </div>
+          <div class="folder-actions">
+            <button id="btn-connect" type="button" class="btn btn-secondary btn-sm">
+              Google 연결
+            </button>
+            <button id="btn-refresh-folder" type="button" class="btn btn-ghost btn-sm" disabled>
+              새로고침
+            </button>
+            <button id="btn-folder" type="button" class="btn btn-primary btn-sm">
+              폴더 변경
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section id="config-banner" class="notice-banner notice-warning" hidden>
+        <strong>초기 설정 필요:</strong>
+        <code>js/config.js</code>에 Google OAuth 클라이언트 ID와 API 키를 입력해야 연결할 수 있습니다.
+        자세한 절차는 <code>README.md</code>를 참고하세요.
+      </section>
+
+      <section id="reconnect-banner" class="notice-banner notice-info" hidden>
+        <span>진행 상황은 유지됩니다. 재생/동기화를 계속하려면 다시 연결해 주세요.</span>
+        <button id="btn-reconnect" type="button" class="btn btn-primary btn-sm">
+          다시 연결
+        </button>
+      </section>
+
+      <section class="player-card" aria-label="플레이어">
+        <div class="set-row">
+          <div class="set-pill">
+            <span id="set-number" class="set-number">SET -</span>
+          </div>
+          <div class="progress-summary">
+            <span class="summary-label">진행률</span>
+            <strong id="set-progress" class="summary-value">0 / 0</strong>
+          </div>
+        </div>
+
+        <div class="track-area">
+          <span id="replay-badge" class="replay-badge" hidden>이전 곡 다시 듣기</span>
+          <h2 id="track-title" class="track-title">폴더를 선택해 주세요</h2>
+          <p id="track-subtitle" class="track-subtitle">
+            Google 연결 후 MP3 폴더를 고르면 시작됩니다.
+          </p>
+        </div>
+
+        <div class="display-progress-section">
+          <div
+            id="progress-bar"
+            class="progress-bar"
+            role="progressbar"
+            aria-label="재생 진행 상태 (표시 전용)"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div id="progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="time-row">
+            <span id="time-current">0:00</span>
+            <span class="seek-lock-label">표시 전용</span>
+            <span id="time-total">0:00</span>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <button
+            id="btn-prev"
+            type="button"
+            class="control-btn control-side"
+            aria-label="이전 곡"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+            </svg>
+            <span class="control-label">이전</span>
+          </button>
+
+          <button
+            id="btn-play-pause"
+            type="button"
+            class="control-btn control-main"
+            aria-label="재생"
+            disabled
+          >
+            <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+            <svg id="pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+              <path d="M6 19h4V5H6zm8-14v14h4V5z" />
+            </svg>
+          </button>
+
+          <button
+            id="btn-next"
+            type="button"
+            class="control-btn control-side"
+            aria-label="다음 곡"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
+            </svg>
+            <span class="control-label">다음</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="stats-grid" aria-label="재생 횟수 통계">
+        <div class="stat-card">
+          <span class="stat-label">이 곡 누적 횟수</span>
+          <strong id="track-play-count" class="stat-value">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">누적 총 횟수</span>
+          <strong id="total-play-count" class="stat-value">0</strong>
+        </div>
+      </section>
+
+      <section class="utility-panel">
+        <div id="volume-section" class="volume-row">
+          <label for="volume-slider" class="volume-label">볼륨</label>
+          <input
+            id="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value="100"
+            class="volume-slider"
+          />
+          <span id="volume-value" class="volume-value">100%</span>
+        </div>
+
+        <div class="reset-row">
+          <button id="btn-reset" type="button" class="btn btn-danger-outline btn-full" disabled>
+            기록 초기화
+          </button>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        <p>동시에 여러 기기에서 사용하는 것은 지원하지 않습니다.</p>
+      </footer>
+    </main>
+
+    <audio id="audio-element" preload="auto"></audio>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Modal: Revision Conflict -->
+    <div id="modal-conflict" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="modal-card">
+        <h3 class="modal-title">기록 충돌 감지</h3>
+        <p class="modal-desc">
+          다른 기기에서 변경된 기록이 감지되었습니다. 덮어쓰기 전에 선택하지 않을 쪽의 기록을
+          JSON으로 먼저 백업할 수 있습니다.
+        </p>
+
+        <div class="conflict-compare">
+          <div class="conflict-box">
+            <div class="conflict-head">
+              <strong>이 기기 (로컬)</strong>
+              <span id="conflict-local-rev" class="rev-tag">rev 0</span>
+            </div>
+            <dl class="conflict-stats">
+              <div><dt>SET</dt><dd id="conflict-local-set">-</dd></div>
+              <div><dt>진행률</dt><dd id="conflict-local-progress">-</dd></div>
+              <div><dt>총 횟수</dt><dd id="conflict-local-total">-</dd></div>
+            </dl>
+            <button id="btn-backup-local" type="button" class="btn btn-ghost btn-sm btn-full">
+              로컬 JSON 백업
+            </button>
+            <button id="btn-choose-local" type="button" class="btn btn-primary btn-sm btn-full">
+              로컬 기록 사용
+            </button>
+          </div>
+
+          <div class="conflict-box">
+            <div class="conflict-head">
+              <strong>Drive (원격)</strong>
+              <span id="conflict-remote-rev" class="rev-tag">rev 0</span>
+            </div>
+            <dl class="conflict-stats">
+              <div><dt>SET</dt><dd id="conflict-remote-set">-</dd></div>
+              <div><dt>진행률</dt><dd id="conflict-remote-progress">-</dd></div>
+              <div><dt>총 횟수</dt><dd id="conflict-remote-total">-</dd></div>
+            </dl>
+            <button id="btn-backup-remote" type="button" class="btn btn-ghost btn-sm btn-full">
+              원격 JSON 백업
+            </button>
+            <button id="btn-choose-remote" type="button" class="btn btn-secondary btn-sm btn-full">
+              원격 기록 사용
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: drive.file 403/404 Permission Error -->
+    <div id="modal-permission" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="modal-card">
+        <h3 class="modal-title">play_history.json 쓰기 권한 오류</h3>
+        <p id="permission-detail" class="modal-desc"></p>
+        <div class="guide-box">
+          <p class="guide-title">원인</p>
+          <p>
+            <code>drive.file</code> 권한은 이 앱이 직접 만든 파일만 수정할 수 있습니다.
+            사용자가 직접 업로드하거나 복사해 둔 기존 <code>play_history.json</code>은 덮어쓸 수 없습니다.
+          </p>
+          <p class="guide-title">해결 방법</p>
+          <ol class="guide-list">
+            <li>Google Drive에서 해당 폴더의 기존 <code>play_history.json</code> 이름을 변경(예: <code>play_history_old.json</code>)하거나 다른 폴더로 이동합니다.</li>
+            <li>아래 <strong>다시 동기화</strong> 버튼을 눌러 앱이 새 <code>play_history.json</code>을 생성하도록 합니다.</li>
+          </ol>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-permission-close" type="button" class="btn btn-ghost">닫기</button>
+          <button id="btn-permission-retry" type="button" class="btn btn-primary">다시 동기화</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Warning (Corrupted or Multiple History Files) -->
+    <div id="modal-warning" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="modal-card">
+        <h3 id="warning-title" class="modal-title">안내</h3>
+        <p id="warning-message" class="modal-desc modal-preline"></p>
+        <div class="modal-actions">
+          <button id="btn-warning-close" type="button" class="btn btn-primary">확인</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Reset Confirmation -->
+    <div id="modal-reset" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="modal-card">
+        <h3 class="modal-title">기록을 초기화할까요?</h3>
+        <p class="modal-desc">
+          현재 폴더의 SET 번호가 <strong>1</strong>로, 모든 곡의 누적 재생 횟수가
+          <strong>0</strong>으로 초기화됩니다. 이 작업은 되돌릴 수 없습니다.
+        </p>
+        <div class="modal-actions">
+          <button id="btn-reset-cancel" type="button" class="btn btn-ghost">취소</button>
+          <button id="btn-reset-confirm" type="button" class="btn btn-danger">초기화</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+# Local Google Cloud credentials (generated during CI deploy from GitHub Actions Secrets)
+js/config.js
+
+# Local environment & build output
+.env
+.env.*
+_site/
+
+# OS metadata
+.DS_Store
+Thumbs.db

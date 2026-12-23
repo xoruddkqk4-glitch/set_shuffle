@@ -1,0 +1,402 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createInitialState, finishTrack } from '../js/state.js';
+import {
+  classifyFolderEntries,
+  DriveClient,
+  DriveFilePermissionError,
+  HistoryCorruptedError,
+  RetryableDriveError,
+  TokenExpiredError,
+} from '../js/drive.js';
+import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+test('새로고침 후 IndexedDB(MemoryStore)에서 queue 순서와 set_number 유지', async () => {
+  const store = new MemoryStore();
+  const files = [
+    { id: 'f1', name: 'a.mp3' },
+    { id: 'f2', name: 'b.mp3' },
+    { id: 'f3', name: 'c.mp3' },
+  ];
+  const initial = createInitialState('folder-1', files, () => 0.42);
+  const afterOne = finishTrack(initial, initial.queue[0], files).state;
+
+  const mockDrive = {
+    async downloadHistoryJson() {
+      return initial;
+    },
+    async updateHistoryFile() {
+      return { id: 'hist-1' };
+    },
+  };
+
+  const coord1 = new SyncCoordinator({ store, driveClient: mockDrive });
+  await coord1.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: afterOne,
+  });
+
+  // 새로고침 시뮬레이션: 새 인스턴스로 store에서 복원
+  const lastFolderId = await store.getMeta('lastFolderId');
+  const restored = await store.getFolderRecord(lastFolderId);
+  assert.equal(lastFolderId, 'folder-1');
+  assert.deepEqual(restored.state.queue, afterOne.queue);
+  assert.equal(restored.state.set_number, afterOne.set_number);
+  assert.equal(restored.state.revision, afterOne.revision);
+});
+
+test('직렬 업로드: 연속 상태 변경 시 동시 업로드가 1건을 넘지 않고 최신 상태까지 반영', async () => {
+  const store = new MemoryStore();
+  const files = [
+    { id: 'f1', name: 'a.mp3' },
+    { id: 'f2', name: 'b.mp3' },
+    { id: 'f3', name: 'c.mp3' },
+  ];
+  const initial = createInitialState('folder-1', files, () => 0.99);
+  let remoteState = { ...initial };
+  let activeUploads = 0;
+  let maxConcurrent = 0;
+  const uploadedRevisions = [];
+
+  const mockDrive = {
+    async downloadHistoryJson() {
+      return remoteState;
+    },
+    async updateHistoryFile(_fileId, nextState) {
+      activeUploads += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeUploads);
+      await delay(20);
+      uploadedRevisions.push(nextState.revision);
+      remoteState = nextState;
+      activeUploads -= 1;
+      return { id: 'hist-1' };
+    },
+  };
+
+  const coord = new SyncCoordinator({ store, driveClient: mockDrive });
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: initial,
+  });
+
+  const s1 = finishTrack(initial, initial.queue[0], files).state;
+  const s2 = finishTrack(s1, s1.queue[0], files).state;
+  const s3 = finishTrack(s2, s2.queue[0], files).state;
+
+  // await 업로드 없이 연속 커밋 (재생 논블로킹)
+  await coord.commitLocalState('folder-1', s1);
+  await coord.commitLocalState('folder-1', s2);
+  await coord.commitLocalState('folder-1', s3);
+
+  await delay(120);
+
+  assert.equal(maxConcurrent, 1, '업로드는 동시에 하나씩 직렬 실행되어야 함');
+  assert.equal(uploadedRevisions[uploadedRevisions.length - 1], s3.revision);
+  assert.equal((await store.getFolderRecord('folder-1')).pendingSync, false);
+});
+
+test('업로드 실패 재시도 및 오프라인 저장 후 온라인 복구', async () => {
+  const store = new MemoryStore();
+  const files = [{ id: 'f1', name: 'a.mp3' }];
+  const initial = createInitialState('folder-1', files);
+  let online = false;
+  let attempts = 0;
+  let scheduledFn = null;
+  let remoteState = { ...initial };
+  const statuses = [];
+
+  const mockDrive = {
+    async downloadHistoryJson() {
+      return remoteState;
+    },
+    async updateHistoryFile(_fileId, nextState) {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new RetryableDriveError('HTTP 503', 503);
+      }
+      remoteState = nextState;
+      return { id: 'hist-1' };
+    },
+  };
+
+  const coord = new SyncCoordinator({
+    store,
+    driveClient: mockDrive,
+    isOnlineFn: () => online,
+    onStatusChange: (status) => statuses.push(status),
+    scheduleRetryFn: (fn) => {
+      scheduledFn = fn;
+      return 1;
+    },
+    clearRetryFn: () => {
+      scheduledFn = null;
+    },
+  });
+
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: initial,
+  });
+
+  const next = finishTrack(initial, 'f1', files).state;
+  await coord.commitLocalState('folder-1', next);
+  assert.equal(coord.status, 'offline');
+  assert.equal((await store.getFolderRecord('folder-1')).pendingSync, true);
+
+  // 온라인 복구 → 첫 시도 실패 → 재시도 스케줄
+  online = true;
+  await coord.handleOnline('folder-1');
+  assert.equal(coord.status, 'retrying');
+  assert.equal(typeof scheduledFn, 'function');
+
+  // 재시도 실행 → 성공
+  await scheduledFn();
+  await delay(10);
+  assert.equal(coord.status, 'synced');
+  assert.equal(attempts, 2);
+  assert.equal(remoteState.revision, next.revision);
+  assert.equal(statuses.includes('offline'), true);
+  assert.equal(statuses.includes('retrying'), true);
+});
+
+test('토큰 만료(401): 진행 상황 유지 및 재연결 후 대기 업로드 재개', async () => {
+  const store = new MemoryStore();
+  const files = [{ id: 'f1', name: 'a.mp3' }];
+  const initial = createInitialState('folder-1', files);
+  let expired = true;
+  let remoteState = { ...initial };
+  let tokenExpiredCalled = false;
+
+  const mockDrive = {
+    async downloadHistoryJson() {
+      if (expired) throw new TokenExpiredError();
+      return remoteState;
+    },
+    async updateHistoryFile(_fileId, nextState) {
+      if (expired) throw new TokenExpiredError();
+      remoteState = nextState;
+      return { id: 'hist-1' };
+    },
+  };
+
+  const coord = new SyncCoordinator({
+    store,
+    driveClient: mockDrive,
+    onTokenExpired: () => {
+      tokenExpiredCalled = true;
+    },
+  });
+
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: initial,
+  });
+
+  const next = finishTrack(initial, 'f1', files).state;
+  await coord.commitLocalState('folder-1', next);
+  await delay(15);
+
+  assert.equal(tokenExpiredCalled, true);
+  assert.equal(coord.status, 'token_expired');
+  const pendingRec = await store.getFolderRecord('folder-1');
+  assert.equal(pendingRec.pendingSync, true);
+  assert.equal(pendingRec.state.tracks.f1.play_count, 1);
+
+  // 사용자 "다시 연결" 완료
+  expired = false;
+  await coord.resumeAfterReconnect('folder-1');
+  assert.equal(coord.status, 'synced');
+  assert.equal(remoteState.tracks.f1.play_count, 1);
+});
+
+test('revision 충돌: 덮어쓰기 중단, JSON 백업 생성, 로컬/원격 선택 해결', async () => {
+  const store = new MemoryStore();
+  const files = [
+    { id: 'f1', name: 'a.mp3' },
+    { id: 'f2', name: 'b.mp3' },
+  ];
+  const base = createInitialState('folder-1', files, () => 0.99);
+  const remoteChanged = finishTrack(finishTrack(base, 'f1', files).state, 'f2', files).state; // rev 2
+  const localChanged = finishTrack(base, 'f1', files).state; // rev 1
+
+  let writeCount = 0;
+  let remoteState = remoteChanged;
+  let conflictEvent = null;
+
+  const mockDrive = {
+    async downloadHistoryJson() {
+      return remoteState;
+    },
+    async updateHistoryFile(_fileId, nextState) {
+      writeCount += 1;
+      remoteState = nextState;
+      return { id: 'hist-1' };
+    },
+  };
+
+  const coord = new SyncCoordinator({
+    store,
+    driveClient: mockDrive,
+    onConflict: (payload) => {
+      conflictEvent = payload;
+    },
+  });
+
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: base,
+  });
+
+  await coord.commitLocalState('folder-1', localChanged);
+  await delay(15);
+
+  assert.equal(writeCount, 0, '충돌 시 원격을 덮어쓰면 안 됨');
+  assert.equal(coord.status, 'conflict');
+  assert.ok(conflictEvent);
+
+  // 선택 전 비선택 쪽 JSON 백업 생성 확인
+  const remoteBackup = buildConflictBackup(conflictEvent.remoteState, 'remote', new Date(2026, 11, 23, 20, 10, 0));
+  assert.match(remoteBackup.filename, /^play_history_backup_remote_rev2_20261223_201000\.json$/);
+  assert.deepEqual(JSON.parse(remoteBackup.content), remoteChanged);
+
+  // 로컬 선택 -> revision을 remote.revision + 1로 올려서 업로드
+  const resolvedLocal = await coord.resolveConflict('folder-1', 'local');
+  assert.equal(resolvedLocal.revision, 3);
+  assert.equal(writeCount, 1);
+  assert.equal(remoteState.revision, 3);
+  assert.equal(coord.status, 'synced');
+
+  // 원격 선택 시나리오도 검증
+  coord.setConflict({
+    folderId: 'folder-1',
+    fileId: 'hist-1',
+    localState: localChanged,
+    remoteState: remoteChanged,
+  });
+  const resolvedRemote = await coord.resolveConflict('folder-1', 'remote');
+  assert.deepEqual(resolvedRemote, remoteChanged);
+  assert.equal(coord.status, 'synced');
+});
+
+test('files.list 페이징 중간 실패 시 불완전 목록을 반환하지 않음', async () => {
+  let callCount = 0;
+  const mockFetch = async (url) => {
+    callCount += 1;
+    if (callCount === 1) {
+      assert.match(url, /trashed\+%3D\+false|trashed=false|trashed%3Dfalse/i);
+      return new Response(
+        JSON.stringify({
+          nextPageToken: 'page-2',
+          files: [{ id: 'f1', name: 'a.mp3', mimeType: 'audio/mpeg' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('server error', { status: 500 });
+  };
+
+  const client = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: mockFetch,
+  });
+
+  await assert.rejects(() => client.fetchFolderSnapshot('folder-1'), RetryableDriveError);
+  assert.equal(callCount, 2);
+});
+
+test('수동 play_history.json 쓰기 403/404 오류 시 덮어쓰기 중단 및 PermissionError 발생', async () => {
+  const client403 = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: async () => new Response('forbidden', { status: 403 }),
+  });
+  await assert.rejects(
+    () => client403.updateHistoryFile('manual-id', { version: 1 }),
+    DriveFilePermissionError
+  );
+
+  const client404 = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: async () => new Response('not found', { status: 404 }),
+  });
+  await assert.rejects(
+    () => client404.updateHistoryFile('manual-id', { version: 1 }),
+    DriveFilePermissionError
+  );
+
+  const store = new MemoryStore();
+  const base = createInitialState('folder-1', [{ id: 'f1', name: 'a.mp3' }]);
+  let permissionNotified = false;
+  const coord = new SyncCoordinator({
+    store,
+    driveClient: {
+      async downloadHistoryJson() {
+        return base;
+      },
+      async updateHistoryFile() {
+        throw new DriveFilePermissionError('forbidden', 403);
+      },
+    },
+    onPermissionError: () => {
+      permissionNotified = true;
+    },
+  });
+
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'manual-id',
+    state: base,
+  });
+  await coord.commitLocalState('folder-1', finishTrack(base, 'f1', [{ id: 'f1', name: 'a.mp3' }]).state);
+  await delay(15);
+
+  assert.equal(permissionNotified, true);
+  assert.equal(coord.status, 'permission_error');
+});
+
+test('손상된 play_history.json 및 중복 파일 감지', async () => {
+  const corruptedClient = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: async () => new Response('{not valid json', { status: 200 }),
+  });
+  await assert.rejects(
+    () => corruptedClient.downloadHistoryJson('hist-1', 'folder-1'),
+    HistoryCorruptedError
+  );
+
+  const invalidSchemaClient = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: async () =>
+      new Response(JSON.stringify({ version: 99, folder_id: 'folder-1' }), { status: 200 }),
+  });
+  await assert.rejects(
+    () => invalidSchemaClient.downloadHistoryJson('hist-1', 'folder-1'),
+    HistoryCorruptedError
+  );
+
+  const classified = classifyFolderEntries([
+    { id: 'h1', name: 'play_history.json', mimeType: 'application/json' },
+    { id: 'h2', name: 'play_history.json', mimeType: 'application/json' },
+    { id: 'dir1', name: 'sub.mp3', mimeType: 'application/vnd.google-apps.folder' },
+    { id: 'm1', name: 'song.MP3', mimeType: 'application/octet-stream' },
+  ]);
+  assert.equal(classified.historyFiles.length, 2);
+  assert.deepEqual(classified.mp3Files, [
+    { id: 'm1', name: 'song.MP3', mimeType: 'application/octet-stream' },
+  ]);
+});
