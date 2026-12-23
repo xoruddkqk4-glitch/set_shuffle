@@ -177,3 +177,9 @@ node --test tests/state.test.js tests/sync.test.js
 3. **모바일 화면 잠금 상태 연속 재생**: 다음 곡 Blob을 미리 받아 두고 `ended` 시 즉시 전환하도록 구현했지만, iOS Safari / Android Chrome의 백그라운드 정책에 따라 화면이 잠긴 상태에서 다음 곡으로 자동 넘어가지 않을 수 있습니다. **실기기 테스트로 확인하기 전에는 동작을 보장하지 않습니다.**
 4. **iOS Safari 볼륨 제한**: iOS에서는 `HTMLAudioElement.volume`이 읽기 전용(`1` 고정)이므로 기능 감지 후 볼륨 슬라이더를 자동으로 숨깁니다.
 5. **잠금 화면 탐색 UI**: Media Session의 `seekto`/`seekbackward`/`seekforward`를 `null`로 비활성화하고 `seeking` 소프트 가드를 적용했지만, 일부 OS는 잠금 화면에 기본 타임라인을 표시할 수 있습니다.
+
+---
+
+## [2026-12-23 20:19] 업데이트 이력 (Commit ID: 503a7dd)
+- **수정 내용**: Google Drive 랜덤 MP3 플레이어 "SetShuffle" 웹앱 전체 구현(`index.html`, `styles.css`, `js/state.js`, `js/drive.js`, `js/storage.js`, `js/player.js`, `js/app.js`, `js/config.example.js`), 자동 테스트(`tests/state.test.js`, `tests/sync.test.js`), `.gitignore` 및 GitHub Actions Secrets 기반 Pages 자동 배포 워크플로(`.github/workflows/deploy.yml`) 추가
+- **검증 결과**: `node --check` 전체 JS 구문 통과, `node --test tests/state.test.js tests/sync.test.js` 19/19 통과, 워크플로 `js/config.js` 생성 스크립트 검증 통과 (`js/config.js`는 `.gitignore`로 커밋 제외 확인)
