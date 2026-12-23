@@ -202,3 +202,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-23 21:33] 업데이트 이력 (Commit ID: e3b6af6)
 - **수정 내용**: `SVGElement.hidden` 미지원으로 재생/일시정지 아이콘이 바뀌지 않던 버그 수정(`.is-hidden` + `toggleAttribute('hidden')`, `play`/`playing`/`pause` 동기화) 및 재생 컨트롤 3버튼 → 5버튼(`이전`, `10초전`, `재생|일시정지`, `10초후`, `이후`, `computeSeekTime` / `seekBy(±10)`) 확장(`index.html`, `styles.css`, `js/player.js`, `tests/sync.test.js`)
 - **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 22/22 통과
+
+## [2026-12-23 21:40] 업데이트 이력 (Commit ID: 870294a)
+- **수정 내용**: 재생 컨트롤 5버튼을 2행 레이아웃으로 재구성(`index.html`, `styles.css`) — 윗행 1/3 균등 둥근 버튼(`10초전`, `재생|일시정지`, `10초후`), 아래행 1/2 균등 각진 직사각형 버튼(`이전`, `이후`)
+- **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 22/22 통과
