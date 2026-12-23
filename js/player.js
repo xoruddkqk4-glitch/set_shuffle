@@ -307,8 +307,17 @@ export class PlayerUIController {
       warningMessage: document.getElementById('warning-message'),
       btnWarningClose: document.getElementById('btn-warning-close'),
 
-      // Reset confirm modal
+      // Quick folder switcher modal
+      foldersModal: document.getElementById('modal-folders'),
+      recentFoldersList: document.getElementById('recent-folders-list'),
+      recentFoldersEmpty: document.getElementById('recent-folders-empty'),
+      btnFoldersClose: document.getElementById('btn-folders-close'),
+      btnPickNewFolder: document.getElementById('btn-pick-new-folder'),
+
+      // Reset confirm modal & collapsed disclosure
+      advancedDisclosure: document.getElementById('advanced-disclosure'),
       resetModal: document.getElementById('modal-reset'),
+      resetConfirmCheckbox: document.getElementById('reset-confirm-checkbox'),
       btnResetCancel: document.getElementById('btn-reset-cancel'),
       btnResetConfirm: document.getElementById('btn-reset-confirm'),
     };
@@ -317,16 +326,28 @@ export class PlayerUIController {
   _bindEvents() {
     this.el.btnConnect.addEventListener('click', () => this.handlers.onConnect());
     this.el.reconnectBtn.addEventListener('click', () => this.handlers.onConnect());
-    this.el.btnFolder.addEventListener('click', () => this.handlers.onSelectFolder());
+    this.el.btnFolder.addEventListener('click', () => this.handlers.onOpenFolderSheet());
     this.el.btnRefreshFolder.addEventListener('click', () => this.handlers.onRefreshFolder());
+    this.el.btnFoldersClose.addEventListener('click', () => this.hideModal(this.el.foldersModal));
+    this.el.btnPickNewFolder.addEventListener('click', () => {
+      this.hideModal(this.el.foldersModal);
+      this.handlers.onPickNewFolder();
+    });
     this.el.btnPlayPause.addEventListener('click', () => this.handlers.onTogglePlayPause());
     this.el.btnNext.addEventListener('click', () => this.handlers.onNext());
     this.el.btnPrev.addEventListener('click', () => this.handlers.onPrevious());
     this.el.btnReset.addEventListener('click', () => this.showResetModal());
 
+    this.el.resetConfirmCheckbox.addEventListener('change', () => {
+      this.el.btnResetConfirm.disabled = !this.el.resetConfirmCheckbox.checked;
+    });
     this.el.btnResetCancel.addEventListener('click', () => this.hideModal(this.el.resetModal));
     this.el.btnResetConfirm.addEventListener('click', () => {
+      if (!this.el.resetConfirmCheckbox.checked) return;
       this.hideModal(this.el.resetModal);
+      if (this.el.advancedDisclosure) {
+        this.el.advancedDisclosure.open = false;
+      }
       this.handlers.onConfirmReset();
     });
 
@@ -351,12 +372,25 @@ export class PlayerUIController {
       });
     }
 
-    // Close non-destructive modals with Escape (conflict modal requires an explicit choice).
+    // Close non-destructive modals with Escape or backdrop tap (conflict modal requires an explicit choice).
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this._activeModal) return;
       if (this._activeModal === this.el.conflictModal) return;
       this.hideModal(this._activeModal);
     });
+
+    for (const modalEl of [
+      this.el.foldersModal,
+      this.el.permissionModal,
+      this.el.warningModal,
+      this.el.resetModal,
+    ]) {
+      modalEl.addEventListener('click', (event) => {
+        if (event.target === modalEl) {
+          this.hideModal(modalEl);
+        }
+      });
+    }
 
     // Audio events
     this.audio.addEventListener('timeupdate', () => {
@@ -495,6 +529,18 @@ export class PlayerUIController {
         title: title || 'SetShuffle',
         artist: 'SetShuffle',
         album: albumText,
+        artwork: [
+          {
+            src: new URL('./icons/icon-192.png', window.location.href).href,
+            sizes: '192x192',
+            type: 'image/png',
+          },
+          {
+            src: new URL('./icons/icon-512.png', window.location.href).href,
+            sizes: '512x512',
+            type: 'image/png',
+          },
+        ],
       });
     } catch {
       // Ignore metadata errors on older browsers.
@@ -506,7 +552,7 @@ export class PlayerUIController {
   }
 
   setConnected(connected) {
-    this.el.btnConnect.textContent = connected ? 'Google 연결됨' : 'Google 연결';
+    this.el.btnConnect.textContent = connected ? '연결됨' : 'Google 연결';
     this.el.btnConnect.classList.toggle('btn-connected', connected);
     this.el.btnRefreshFolder.disabled = !connected;
     if (connected) {
@@ -750,7 +796,64 @@ export class PlayerUIController {
     this.showModal(this.el.warningModal);
   }
 
+  showFoldersModal(records, currentFolderId) {
+    const listEl = this.el.recentFoldersList;
+    while (listEl.firstChild) {
+      listEl.removeChild(listEl.firstChild);
+    }
+
+    const items = Array.isArray(records) ? records : [];
+    this.el.recentFoldersEmpty.hidden = items.length > 0;
+
+    for (const record of items) {
+      const isCurrent = record.folderId === currentFolderId;
+      const stats = computeStats(record.state);
+      const displayName = record.folderName || record.folderId;
+
+      const row = document.createElement('div');
+      row.className = isCurrent ? 'recent-folder-item is-current' : 'recent-folder-item';
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'recent-folder-select';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'recent-folder-name';
+      nameEl.textContent = displayName;
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'recent-folder-meta';
+      metaEl.textContent =
+        `SET ${stats.setNumber} · ${stats.completedCount}/${stats.totalInSet} · 총 ${stats.totalPlayCount}회` +
+        (isCurrent ? ' · 현재' : '');
+
+      selectBtn.appendChild(nameEl);
+      selectBtn.appendChild(metaEl);
+      selectBtn.addEventListener('click', () => {
+        this.hideModal(this.el.foldersModal);
+        this.handlers.onSelectRecentFolder(record);
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'recent-folder-remove';
+      removeBtn.textContent = '제거';
+      removeBtn.setAttribute('aria-label', `${displayName} 목록에서 제거`);
+      removeBtn.addEventListener('click', () => {
+        this.handlers.onRemoveRecentFolder(record.folderId);
+      });
+
+      row.appendChild(selectBtn);
+      row.appendChild(removeBtn);
+      listEl.appendChild(row);
+    }
+
+    this.showModal(this.el.foldersModal);
+  }
+
   showResetModal() {
+    this.el.resetConfirmCheckbox.checked = false;
+    this.el.btnResetConfirm.disabled = true;
     this.showModal(this.el.resetModal);
   }
 

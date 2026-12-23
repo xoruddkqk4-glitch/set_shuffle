@@ -4,6 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="SetShuffle" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <title>SetShuffle — Google Drive 랜덤 MP3 플레이어</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -14,30 +20,38 @@
       <header class="top-bar">
         <div class="brand-row">
           <div class="brand">
-            <span class="brand-dot" aria-hidden="true"></span>
+            <img src="./icons/icon-192.png" alt="" class="brand-icon" width="28" height="28" />
             <h1 class="brand-title">SetShuffle</h1>
           </div>
-          <span id="sync-badge" class="sync-badge badge-idle" role="status" aria-live="polite">
-            대기
-          </span>
+          <div class="brand-actions">
+            <span id="sync-badge" class="sync-badge badge-idle" role="status" aria-live="polite">
+              대기
+            </span>
+            <button id="btn-connect" type="button" class="btn btn-secondary btn-compact">
+              Google 연결
+            </button>
+          </div>
         </div>
 
         <div class="folder-row">
-          <div class="folder-meta">
+          <button
+            id="btn-folder"
+            type="button"
+            class="folder-picker-trigger"
+            aria-label="폴더 변경"
+          >
             <span class="folder-label">폴더</span>
             <span id="folder-name" class="folder-name">선택된 폴더 없음</span>
-          </div>
-          <div class="folder-actions">
-            <button id="btn-connect" type="button" class="btn btn-secondary btn-sm">
-              Google 연결
-            </button>
-            <button id="btn-refresh-folder" type="button" class="btn btn-ghost btn-sm" disabled>
-              목록 동기화
-            </button>
-            <button id="btn-folder" type="button" class="btn btn-primary btn-sm">
-              폴더 변경
-            </button>
-          </div>
+            <span class="folder-switch-hint">변경 ▾</span>
+          </button>
+          <button
+            id="btn-refresh-folder"
+            type="button"
+            class="btn btn-ghost btn-compact"
+            disabled
+          >
+            동기화
+          </button>
         </div>
       </header>
 
@@ -180,16 +194,21 @@
           />
           <span id="volume-value" class="volume-value">100%</span>
         </div>
-
-        <div class="reset-row">
-          <button id="btn-reset" type="button" class="btn btn-danger-outline btn-full" disabled>
-            기록 초기화
-          </button>
-        </div>
       </section>
 
       <footer class="app-footer">
         <p>동시에 여러 기기에서 사용하는 것은 지원하지 않습니다.</p>
+        <details id="advanced-disclosure" class="advanced-disclosure">
+          <summary class="advanced-summary">고급 관리</summary>
+          <div class="advanced-body">
+            <p class="advanced-note">
+              기록을 초기화하면 현재 폴더의 SET과 모든 곡의 누적 재생 횟수가 0으로 되돌아갑니다.
+            </p>
+            <button id="btn-reset" type="button" class="btn btn-danger-outline btn-full" disabled>
+              기록 초기화
+            </button>
+          </div>
+        </details>
       </footer>
     </main>
 
@@ -281,17 +300,41 @@
       </div>
     </div>
 
+    <!-- Modal: Quick Folder Switcher -->
+    <div id="modal-folders" class="modal-backdrop modal-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-folders-title" hidden>
+      <div class="modal-card modal-sheet">
+        <div class="modal-header-row">
+          <h3 id="modal-folders-title" class="modal-title">폴더 선택</h3>
+          <button id="btn-folders-close" type="button" class="btn btn-ghost btn-compact">닫기</button>
+        </div>
+        <p class="modal-desc">
+          이전에 연결한 폴더는 한 번 탭해 바로 전환할 수 있습니다.
+        </p>
+        <div id="recent-folders-list" class="recent-folders-list"></div>
+        <p id="recent-folders-empty" class="recent-folders-empty" hidden>
+          저장된 최근 폴더가 없습니다. 아래 버튼으로 Google Drive 폴더를 추가해 주세요.
+        </p>
+        <button id="btn-pick-new-folder" type="button" class="btn btn-primary btn-full">
+          + Google Drive에서 새 폴더 추가
+        </button>
+      </div>
+    </div>
+
     <!-- Modal: Reset Confirmation -->
     <div id="modal-reset" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-reset-title" hidden>
       <div class="modal-card">
-        <h3 id="modal-reset-title" class="modal-title">기록을 초기화할까요?</h3>
+        <h3 id="modal-reset-title" class="modal-title">기록을 정말 초기화할까요?</h3>
         <p class="modal-desc">
           현재 폴더의 SET 번호가 <strong>1</strong>로, 모든 곡의 누적 재생 횟수가
           <strong>0</strong>으로 초기화됩니다. 이 작업은 되돌릴 수 없습니다.
         </p>
+        <label class="confirm-check-row" for="reset-confirm-checkbox">
+          <input id="reset-confirm-checkbox" type="checkbox" class="confirm-checkbox" />
+          <span>초기화 시 복구할 수 없음을 확인했습니다.</span>
+        </label>
         <div class="modal-actions">
           <button id="btn-reset-cancel" type="button" class="btn btn-ghost">취소</button>
-          <button id="btn-reset-confirm" type="button" class="btn btn-danger">초기화</button>
+          <button id="btn-reset-confirm" type="button" class="btn btn-danger" disabled>초기화 실행</button>
         </div>
       </div>
     </div>

@@ -73,6 +73,12 @@ export class IndexedDbStore {
     await this._runTx('folders', 'readwrite', (s) => s.delete(folderId));
   }
 
+  async listFolderRecords() {
+    const records = await this._runTx('folders', 'readonly', (s) => s.getAll());
+    if (!Array.isArray(records)) return [];
+    return records.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
   async getMeta(key) {
     const entry = await this._runTx('meta', 'readonly', (s) => s.get(key));
     return entry ? entry.value : null;
@@ -106,6 +112,12 @@ export class MemoryStore {
 
   async deleteFolderRecord(folderId) {
     this.folders.delete(folderId);
+  }
+
+  async listFolderRecords() {
+    return Array.from(this.folders.values())
+      .map((record) => cloneRecordValue(record))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
   async getMeta(key) {

@@ -417,3 +417,38 @@ test('재생 속도 정규화 및 기기 저장소(meta.playbackRate) 유지', a
   await store.setMeta('playbackRate', 1.5);
   assert.equal(await store.getMeta('playbackRate'), 1.5);
 });
+
+test('최근 폴더 목록(listFolderRecords) 최신순 정렬 및 제거(deleteFolderRecord)', async () => {
+  const store = new MemoryStore();
+  await store.saveFolderRecord({
+    folderId: 'f-old',
+    folderName: 'Old Folder',
+    fileId: null,
+    state: createInitialState('f-old', []),
+    lastSyncedRevision: 0,
+    pendingSync: false,
+    updatedAt: 1000,
+  });
+  await store.saveFolderRecord({
+    folderId: 'f-new',
+    folderName: 'New Folder',
+    fileId: null,
+    state: createInitialState('f-new', []),
+    lastSyncedRevision: 0,
+    pendingSync: false,
+    updatedAt: 2000,
+  });
+
+  const listed = await store.listFolderRecords();
+  assert.deepEqual(
+    listed.map((r) => r.folderId),
+    ['f-new', 'f-old']
+  );
+
+  await store.deleteFolderRecord('f-new');
+  const afterDelete = await store.listFolderRecords();
+  assert.deepEqual(
+    afterDelete.map((r) => r.folderId),
+    ['f-old']
+  );
+});

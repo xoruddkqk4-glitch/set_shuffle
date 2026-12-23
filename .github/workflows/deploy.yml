@@ -37,7 +37,8 @@ jobs:
         run: |
           rm -rf _site
           mkdir -p _site/js
-          cp index.html styles.css _site/
+          cp index.html styles.css manifest.webmanifest _site/
+          cp -r icons _site/icons
           cp js/app.js js/drive.js js/player.js js/state.js js/storage.js _site/js/
 
           node <<'EOF'

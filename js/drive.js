@@ -266,7 +266,16 @@ export async function openFolderPicker({ accessToken, apiKey, appId }) {
 
   return new Promise((resolve) => {
     const pickerApi = globalThis.google.picker;
-    const docsView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
+    // Primary view: My Drive root hierarchy (much easier to browse on mobile).
+    const myDriveView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
+      .setParent('root')
+      .setOwnedByMe(true)
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true)
+      .setMode(pickerApi.DocsViewMode.LIST);
+
+    // Secondary view: all accessible folders (including shared folders).
+    const allFoldersView = new pickerApi.DocsView(pickerApi.ViewId.FOLDERS)
       .setIncludeFolders(true)
       .setSelectFolderEnabled(true)
       .setMode(pickerApi.DocsViewMode.LIST);
@@ -276,7 +285,8 @@ export async function openFolderPicker({ accessToken, apiKey, appId }) {
       .setDeveloperKey(apiKey)
       .setOAuthToken(accessToken)
       .setOrigin(window.location.origin)
-      .addView(docsView)
+      .addView(myDriveView)
+      .addView(allFoldersView)
       .setCallback((data) => {
         const action = data?.[pickerApi.Response.ACTION];
         if (action === pickerApi.Action.PICKED) {

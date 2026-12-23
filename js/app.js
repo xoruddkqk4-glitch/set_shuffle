@@ -366,6 +366,64 @@ async function handleSelectFolder() {
   }
 }
 
+async function handleOpenFolderSheet() {
+  try {
+    const records = await store.listFolderRecords();
+    ui.showFoldersModal(records, appState.folderId);
+  } catch {
+    await handleSelectFolder();
+  }
+}
+
+async function handleSelectRecentFolder(record) {
+  if (!record?.folderId) return;
+  try {
+    const token = await ensureAccessToken({ prompt: '' });
+    if (!token) return;
+    await loadAndSyncFolder(record.folderId, record.folderName || record.folderId);
+  } catch (err) {
+    if (err instanceof TokenExpiredError) {
+      authManager.markExpired();
+      ui.setConnected(false);
+      ui.setReconnectVisible(true);
+    }
+    ui.showToast(err?.message || '폴더 전환 중 오류가 발생했습니다.', 4500);
+  }
+}
+
+async function handleRemoveRecentFolder(folderId) {
+  try {
+    await store.deleteFolderRecord(folderId);
+    const remaining = await store.listFolderRecords();
+
+    if (appState.folderId === folderId) {
+      prefetcher.revokeAll();
+      ui.stopAndClear();
+      appState.folderId = null;
+      appState.folderName = '';
+      appState.fileId = null;
+      appState.state = null;
+      appState.latestMp3Files = null;
+      appState.previousTrackId = null;
+      appState.isReplayingPrevious = false;
+
+      const nextFolderId = remaining[0]?.folderId || null;
+      await store.setMeta('lastFolderId', nextFolderId);
+      renderCurrentUI();
+    } else {
+      const lastFolderId = await store.getMeta('lastFolderId');
+      if (lastFolderId === folderId) {
+        await store.setMeta('lastFolderId', remaining[0]?.folderId || null);
+      }
+    }
+
+    ui.showFoldersModal(remaining, appState.folderId);
+    ui.showToast('목록에서 제거했습니다 (Drive 파일은 유지됩니다).');
+  } catch {
+    ui.showToast('목록에서 제거하지 못했습니다.');
+  }
+}
+
 async function handleRefreshFolder() {
   if (!appState.folderId) {
     ui.showToast('먼저 폴더를 선택해 주세요.');
@@ -569,7 +627,10 @@ function handleSpeedChange(rate) {
 async function bootstrap() {
   ui = new PlayerUIController({
     onConnect: handleConnect,
-    onSelectFolder: handleSelectFolder,
+    onOpenFolderSheet: handleOpenFolderSheet,
+    onPickNewFolder: handleSelectFolder,
+    onSelectRecentFolder: handleSelectRecentFolder,
+    onRemoveRecentFolder: handleRemoveRecentFolder,
     onRefreshFolder: handleRefreshFolder,
     onTogglePlayPause: handleTogglePlayPause,
     onTrackEnded: handleTrackEnded,
