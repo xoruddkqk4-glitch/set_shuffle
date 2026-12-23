@@ -11,7 +11,7 @@ import {
   TokenExpiredError,
 } from '../js/drive.js';
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
-import { normalizePlaybackRate } from '../js/player.js';
+import { computeSeekTime, normalizePlaybackRate } from '../js/player.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -451,4 +451,13 @@ test('최근 폴더 목록(listFolderRecords) 최신순 정렬 및 제거(delete
     afterDelete.map((r) => r.folderId),
     ['f-old']
   );
+});
+
+test('10초 전/후 이동(computeSeekTime) 범위 클램핑 및 예외 처리', () => {
+  assert.equal(computeSeekTime(35, 120, -10), 25);
+  assert.equal(computeSeekTime(35, 120, 10), 45);
+  assert.equal(computeSeekTime(4, 120, -10), 0);
+  assert.equal(computeSeekTime(115, 120, 10), 120);
+  assert.equal(computeSeekTime(0, 0, 10), null);
+  assert.equal(computeSeekTime(10, NaN, -10), null);
 });

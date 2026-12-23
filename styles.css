@@ -96,7 +96,8 @@ code {
   border: 1px solid var(--color-hairline);
 }
 
-[hidden] {
+[hidden],
+.is-hidden {
   display: none !important;
 }
 
@@ -111,7 +112,7 @@ code {
     max(var(--space-sm), env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
+  gap: var(--space-sm);
 }
 
 /* Header */
@@ -405,10 +406,10 @@ code {
   background-color: var(--color-surface);
   border: 1px solid var(--color-hairline);
   border-radius: var(--radius-md);
-  padding: var(--space-sm) var(--space-sm) var(--space-md);
+  padding: var(--space-md) var(--space-sm);
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
+  gap: var(--space-md);
   transition: border-color var(--transition-fast);
 }
 
@@ -565,13 +566,20 @@ code {
   color: var(--color-muted);
 }
 
-/* Playback Controls */
+/* Playback Controls (5 buttons in 1 row) */
 .controls-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(50px, 56px)) 74px repeat(2, minmax(50px, 56px));
   align-items: center;
   justify-content: center;
-  gap: var(--space-md);
+  gap: 6px;
   padding-top: 0;
+}
+
+@media (min-width: 400px) {
+  .controls-row {
+    gap: 10px;
+  }
 }
 
 .control-btn {
@@ -582,6 +590,7 @@ code {
   align-items: center;
   justify-content: center;
   gap: 2px;
+  padding: 0;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
@@ -595,8 +604,8 @@ code {
 }
 
 .control-side {
-  width: 60px;
-  height: 60px;
+  width: 100%;
+  height: 56px;
   border-radius: var(--radius-full);
   background-color: var(--color-canvas);
   border-color: var(--color-hairline);
@@ -608,22 +617,23 @@ code {
 }
 
 .control-side svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   fill: currentColor;
 }
 
 .control-label {
   font-size: 0.75rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.15;
   letter-spacing: -0.12px;
   color: var(--color-body);
+  white-space: nowrap;
 }
 
 .control-main {
-  width: 80px;
-  height: 80px;
+  width: 74px;
+  height: 74px;
   border-radius: var(--radius-full);
   background-color: var(--color-primary);
   color: var(--color-on-primary);
@@ -639,8 +649,8 @@ code {
 }
 
 .control-main svg {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   fill: currentColor;
 }
 
@@ -688,13 +698,13 @@ code {
   padding: var(--space-xs) var(--space-sm);
   display: flex;
   flex-direction: column;
-  gap: var(--space-xs);
+  gap: var(--space-sm);
 }
 
 .speed-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xxs);
+  gap: 10px;
 }
 
 .speed-header {
@@ -1170,13 +1180,12 @@ code {
   }
 
   .control-main {
-    width: 76px;
-    height: 76px;
+    width: 68px;
+    height: 68px;
   }
 
   .control-side {
-    width: 60px;
-    height: 60px;
+    height: 52px;
   }
 }
 

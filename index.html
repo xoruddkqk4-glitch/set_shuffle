@@ -126,31 +126,58 @@
           </button>
 
           <button
+            id="btn-seek-back"
+            type="button"
+            class="control-btn control-side"
+            aria-label="10초 전으로 이동"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z" />
+            </svg>
+            <span class="control-label">10초전</span>
+          </button>
+
+          <button
             id="btn-play-pause"
             type="button"
             class="control-btn control-main"
             aria-label="재생"
+            aria-pressed="false"
             disabled
           >
             <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M8 5v14l11-7z" />
             </svg>
-            <svg id="pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+            <svg id="pause-icon" class="is-hidden" viewBox="0 0 24 24" aria-hidden="true" hidden>
               <path d="M6 19h4V5H6zm8-14v14h4V5z" />
             </svg>
+          </button>
+
+          <button
+            id="btn-seek-forward"
+            type="button"
+            class="control-btn control-side"
+            aria-label="10초 후로 이동"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z" />
+            </svg>
+            <span class="control-label">10초후</span>
           </button>
 
           <button
             id="btn-next"
             type="button"
             class="control-btn control-side"
-            aria-label="다음 곡"
+            aria-label="이후 곡"
             disabled
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
             </svg>
-            <span class="control-label">다음</span>
+            <span class="control-label">이후</span>
           </button>
         </div>
       </section>

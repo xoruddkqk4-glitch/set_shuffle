@@ -3,6 +3,26 @@ import { computeStats } from './state.js';
 export const PLAYBACK_RATES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 
 /**
+ * Computes a clamped target playback position when skipping by `deltaSeconds`.
+ * Returns `null` when duration or current time is unavailable/invalid.
+ * @param {number} currentTime
+ * @param {number} duration
+ * @param {number} deltaSeconds
+ * @returns {number | null}
+ */
+export function computeSeekTime(currentTime, duration, deltaSeconds) {
+  if (
+    !Number.isFinite(currentTime) ||
+    !Number.isFinite(duration) ||
+    !Number.isFinite(deltaSeconds) ||
+    duration <= 0
+  ) {
+    return null;
+  }
+  return Math.min(Math.max(currentTime + deltaSeconds, 0), duration);
+}
+
+/**
  * Normalizes a requested playback rate to one of the supported presets.
  * Invalid, non-finite, or unsupported values fall back to `1`.
  * @param {unknown} rate
@@ -266,9 +286,11 @@ export class PlayerUIController {
       timeCurrent: document.getElementById('time-current'),
       timeTotal: document.getElementById('time-total'),
       btnPrev: document.getElementById('btn-prev'),
+      btnSeekBack: document.getElementById('btn-seek-back'),
       btnPlayPause: document.getElementById('btn-play-pause'),
       playIcon: document.getElementById('play-icon'),
       pauseIcon: document.getElementById('pause-icon'),
+      btnSeekForward: document.getElementById('btn-seek-forward'),
       btnNext: document.getElementById('btn-next'),
       trackPlayCount: document.getElementById('track-play-count'),
       totalPlayCount: document.getElementById('total-play-count'),
@@ -334,6 +356,8 @@ export class PlayerUIController {
       this.handlers.onPickNewFolder();
     });
     this.el.btnPlayPause.addEventListener('click', () => this.handlers.onTogglePlayPause());
+    this.el.btnSeekBack.addEventListener('click', () => this.seekBy(-10));
+    this.el.btnSeekForward.addEventListener('click', () => this.seekBy(10));
     this.el.btnNext.addEventListener('click', () => this.handlers.onNext());
     this.el.btnPrev.addEventListener('click', () => this.handlers.onPrevious());
     this.el.btnReset.addEventListener('click', () => this.showResetModal());
@@ -420,16 +444,25 @@ export class PlayerUIController {
       }
     });
 
-    this.audio.addEventListener('play', () => {
+    const syncPlayingUI = () => {
       this._renderPlayPauseIcon(true);
       this.el.playerCard?.classList.add('is-playing');
       this._setMediaSessionPlaybackState('playing');
-    });
+      if (this.el.replayBadge.hidden) {
+        this.el.trackSubtitle.textContent = '재생 중';
+      }
+    };
+
+    this.audio.addEventListener('play', syncPlayingUI);
+    this.audio.addEventListener('playing', syncPlayingUI);
 
     this.audio.addEventListener('pause', () => {
       this._renderPlayPauseIcon(false);
       this.el.playerCard?.classList.remove('is-playing');
       this._setMediaSessionPlaybackState('paused');
+      if (this.activeTrackId && !this.audio.ended && this.el.replayBadge.hidden) {
+        this.el.trackSubtitle.textContent = '일시정지됨';
+      }
     });
 
     // ONLY the native `ended` event credits a track completion.
@@ -596,6 +629,8 @@ export class PlayerUIController {
       this.el.trackPlayCount.textContent = '0';
       this.el.totalPlayCount.textContent = '0';
       this.el.btnPlayPause.disabled = true;
+      this.el.btnSeekBack.disabled = true;
+      this.el.btnSeekForward.disabled = true;
       this.el.btnNext.disabled = true;
       this.el.btnPrev.disabled = true;
       this.el.btnReset.disabled = true;
@@ -611,9 +646,11 @@ export class PlayerUIController {
 
     if (stats.totalInSet === 0 || !stats.currentTrackId) {
       this.el.trackTitle.textContent = '재생할 MP3가 없습니다';
-      this.el.trackSubtitle.textContent = '선택한 폴더 바로 아래에 MP3 파일을 추가한 뒤 새로고침하세요.';
+      this.el.trackSubtitle.textContent = '선택한 폴더 바로 아래에 MP3 파일을 추가한 뒤 동기화하세요.';
       this.el.trackPlayCount.textContent = '0';
       this.el.btnPlayPause.disabled = true;
+      this.el.btnSeekBack.disabled = true;
+      this.el.btnSeekForward.disabled = true;
       this.el.btnNext.disabled = true;
       this.el.btnPrev.disabled = true;
       this._renderProgress(false, true);
@@ -625,13 +662,21 @@ export class PlayerUIController {
       this.el.trackSubtitle.textContent = '다시 듣기 중 · 완료 횟수는 증가하지 않습니다';
     } else {
       this.el.trackTitle.textContent = stats.currentTrackName || stats.currentTrackId;
-      this.el.trackSubtitle.textContent = hasToken
-        ? '재생 버튼을 눌러 듣기 시작하세요'
-        : '진행 상황이 복원되었습니다 · Google 연결 후 재생 가능';
+      if (!hasToken) {
+        this.el.trackSubtitle.textContent = '진행 상황이 복원되었습니다 · Google 연결 후 재생 가능';
+      } else if (!this.audio.paused && this.hasLoadedTrack(stats.currentTrackId)) {
+        this.el.trackSubtitle.textContent = '재생 중';
+      } else if (this.audio.paused && this.hasLoadedTrack(stats.currentTrackId)) {
+        this.el.trackSubtitle.textContent = '일시정지됨';
+      } else {
+        this.el.trackSubtitle.textContent = '재생 버튼을 눌러 듣기 시작하세요';
+      }
     }
 
     this.el.trackPlayCount.textContent = String(stats.currentTrackPlayCount);
     this.el.btnPlayPause.disabled = false;
+    this.el.btnSeekBack.disabled = false;
+    this.el.btnSeekForward.disabled = false;
     this.el.btnNext.disabled = false;
     this.el.btnPrev.disabled = !hasPrevious;
 
@@ -701,8 +746,29 @@ export class PlayerUIController {
     this._renderPlayPauseIcon(false);
   }
 
-  resume() {
-    return this.audio.play();
+  async resume() {
+    await this.audio.play();
+    this._renderPlayPauseIcon(true);
+  }
+
+  seekBy(deltaSeconds) {
+    if (!this.activeTrackId || !this.audio.getAttribute('src')) {
+      this.showToast('재생을 먼저 시작해 주세요.');
+      return;
+    }
+    const target = computeSeekTime(this.audio.currentTime, this.audio.duration, deltaSeconds);
+    if (target === null) return;
+
+    this.isProgrammaticSeek = true;
+    this.lastAllowedTime = target;
+    try {
+      this.audio.currentTime = target;
+    } finally {
+      this._renderProgress();
+      setTimeout(() => {
+        this.isProgrammaticSeek = false;
+      }, 100);
+    }
   }
 
   stopAndClear() {
@@ -727,9 +793,13 @@ export class PlayerUIController {
   }
 
   _renderPlayPauseIcon(isPlaying) {
-    this.el.playIcon.hidden = isPlaying;
-    this.el.pauseIcon.hidden = !isPlaying;
+    // Toggle both `.is-hidden` and the `hidden` attribute because SVGElement lacks HTMLElement.hidden.
+    this.el.playIcon.classList.toggle('is-hidden', isPlaying);
+    this.el.playIcon.toggleAttribute('hidden', isPlaying);
+    this.el.pauseIcon.classList.toggle('is-hidden', !isPlaying);
+    this.el.pauseIcon.toggleAttribute('hidden', !isPlaying);
     this.el.btnPlayPause.setAttribute('aria-label', isPlaying ? '일시정지' : '재생');
+    this.el.btnPlayPause.setAttribute('aria-pressed', isPlaying ? 'true' : 'false');
   }
 
   _renderProgress(forceComplete = false, forceReset = false) {
