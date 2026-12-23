@@ -1,9 +1,15 @@
 :root {
+  color-scheme: light;
+
   /* Apple DesignMD — Measured Light Palette */
   --color-primary: #0071E3;
   --color-primary-hover: #0066CC;
   --color-accent: #2997FF;
+  --color-accent-text: #0066CC;
   --color-accent-warm: #B64400;
+  --color-danger-text: #B64400;
+  --color-danger-bg: #B64400;
+  --color-danger-fg: #FFFFFF;
   --color-canvas: #FFFFFF;
   --color-surface: #F5F5F7;
   --color-surface-raised: #D2D2D7;
@@ -16,6 +22,7 @@
   --color-faint: #86868B;
   --color-hairline: #D2D2D7;
   --color-focus-ring: #0071E3;
+  --color-backdrop: rgba(29, 29, 31, 0.56);
 
   /* Apple DesignMD — Spacing Tokens */
   --space-xxs: 8px;
@@ -42,6 +49,32 @@
   /* Motion */
   --transition-fast: 0.16s ease;
   --transition-modal: 0.18s ease;
+}
+
+/* Apple DesignMD — Derived Dark Theme (Night Mode) */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-primary: #007BF7;
+  --color-primary-hover: #2997FF;
+  --color-accent: #2997FF;
+  --color-accent-text: #2997FF;
+  --color-accent-warm: #B64400;
+  --color-danger-text: #F5F9FE;
+  --color-danger-bg: #B64400;
+  --color-danger-fg: #FFFFFF;
+  --color-canvas: #090F16;
+  --color-surface: #181D24;
+  --color-surface-raised: #242930;
+  --color-filled-dark: #242930;
+  --color-neutral-1: #30353B;
+  --color-on-primary: #0B0B0C;
+  --color-ink: #F5F9FE;
+  --color-body: #F5F9FE;
+  --color-muted: #9BA0A6;
+  --color-faint: #9BA0A6;
+  --color-hairline: #30353B;
+  --color-focus-ring: #2997FF;
+  --color-backdrop: rgba(9, 15, 22, 0.72);
 }
 
 *,
@@ -186,20 +219,35 @@ code {
 .badge-pending,
 .badge-warning {
   background-color: var(--color-surface);
-  color: var(--color-accent-warm);
+  color: var(--color-danger-text);
   border-color: var(--color-accent-warm);
+}
+
+[data-theme="dark"] .badge-pending,
+[data-theme="dark"] .badge-warning,
+[data-theme="dark"] .replay-badge {
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger-fg);
+  border-color: var(--color-danger-bg);
 }
 
 .badge-syncing {
   background-color: var(--color-surface);
-  color: var(--color-primary-hover);
-  border-color: var(--color-primary-hover);
+  color: var(--color-accent-text);
+  border-color: var(--color-accent-text);
 }
 
 .badge-synced {
   background-color: var(--color-filled-dark);
   color: var(--color-on-primary);
   border-color: var(--color-filled-dark);
+}
+
+[data-theme="dark"] .badge-synced,
+[data-theme="dark"] .btn-secondary,
+[data-theme="dark"] .toast {
+  color: var(--color-ink);
+  border-color: var(--color-hairline);
 }
 
 .badge-offline {
@@ -209,9 +257,9 @@ code {
 }
 
 .badge-danger {
-  background-color: var(--color-accent-warm);
-  color: var(--color-on-primary);
-  border-color: var(--color-accent-warm);
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger-fg);
+  border-color: var(--color-danger-bg);
 }
 
 .folder-row {
@@ -264,7 +312,7 @@ code {
   margin-left: auto;
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--color-primary-hover);
+  color: var(--color-accent-text);
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -290,7 +338,7 @@ code {
 }
 
 .notice-warning strong {
-  color: var(--color-accent-warm);
+  color: var(--color-danger-text);
 }
 
 .notice-info {
@@ -339,6 +387,20 @@ code {
   flex-shrink: 0;
 }
 
+.btn-icon-only {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.btn-icon-only svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
 .btn-full {
   width: 100%;
 }
@@ -363,8 +425,8 @@ code {
 
 .btn-connected {
   background-color: var(--color-canvas);
-  border-color: var(--color-primary-hover);
-  color: var(--color-primary-hover);
+  border-color: var(--color-accent-text);
+  color: var(--color-accent-text);
 }
 
 .btn-connected:hover:not(:disabled) {
@@ -382,23 +444,24 @@ code {
 }
 
 .btn-danger {
-  background-color: var(--color-accent-warm);
-  color: var(--color-on-primary);
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger-fg);
 }
 
 .btn-danger:hover:not(:disabled) {
   background-color: var(--color-ink);
+  color: var(--color-canvas);
 }
 
 .btn-danger-outline {
   background-color: var(--color-canvas);
   border-color: var(--color-accent-warm);
-  color: var(--color-accent-warm);
+  color: var(--color-danger-text);
 }
 
 .btn-danger-outline:hover:not(:disabled) {
-  background-color: var(--color-accent-warm);
-  color: var(--color-on-primary);
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger-fg);
 }
 
 /* Player Card — Color-blocking elevation only (no drop shadow) */
@@ -436,7 +499,7 @@ code {
   font-weight: 600;
   line-height: 1.33;
   letter-spacing: -0.12px;
-  color: var(--color-primary-hover);
+  color: var(--color-accent-text);
 }
 
 .progress-summary {
@@ -473,7 +536,7 @@ code {
   font-weight: 600;
   line-height: 1.33;
   letter-spacing: -0.12px;
-  color: var(--color-accent-warm);
+  color: var(--color-danger-text);
   background-color: var(--color-canvas);
   border: 1px solid var(--color-accent-warm);
   border-radius: var(--radius-full);
@@ -756,7 +819,7 @@ code {
 .speed-value {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--color-primary-hover);
+  color: var(--color-accent-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -988,7 +1051,7 @@ code {
 
 .recent-folder-remove:hover {
   border-color: var(--color-accent-warm);
-  color: var(--color-accent-warm);
+  color: var(--color-danger-text);
 }
 
 .recent-folders-empty {
@@ -1044,7 +1107,7 @@ code {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(29, 29, 31, 0.56);
+  background-color: var(--color-backdrop);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1124,7 +1187,7 @@ code {
   align-self: flex-start;
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--color-primary-hover);
+  color: var(--color-accent-text);
   background-color: var(--color-canvas);
   border: 1px solid var(--color-hairline);
   padding: 2px var(--space-xxs);

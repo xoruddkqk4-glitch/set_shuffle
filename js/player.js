@@ -3,6 +3,16 @@ import { computeStats } from './state.js';
 export const PLAYBACK_RATES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 
 /**
+ * Normalizes a requested UI theme string.
+ * @param {unknown} theme
+ * @returns {'light' | 'dark' | null}
+ */
+export function normalizeTheme(theme) {
+  if (theme === 'dark' || theme === 'light') return theme;
+  return null;
+}
+
+/**
  * Computes a clamped target playback position when skipping by `deltaSeconds`.
  * Returns `null` when duration or current time is unavailable/invalid.
  * @param {number} currentTime
@@ -255,12 +265,14 @@ export class PlayerUIController {
     this.isProgrammaticSeek = false;
     this.isLoadingTrack = false;
     this.playbackRate = 1;
+    this.theme = normalizeTheme(document.documentElement?.dataset?.theme) || 'light';
     this._toastTimer = null;
     this._activeModal = null;
 
     this._cacheElements();
     this._bindEvents();
     this._initVolume();
+    this._renderThemeIcon(this.theme);
     this._disableMediaSessionSeek();
   }
 
@@ -270,6 +282,9 @@ export class PlayerUIController {
       reconnectBanner: document.getElementById('reconnect-banner'),
       reconnectBtn: document.getElementById('btn-reconnect'),
       syncBadge: document.getElementById('sync-badge'),
+      btnTheme: document.getElementById('btn-theme'),
+      themeIconMoon: document.getElementById('theme-icon-moon'),
+      themeIconSun: document.getElementById('theme-icon-sun'),
       folderName: document.getElementById('folder-name'),
       btnConnect: document.getElementById('btn-connect'),
       btnFolder: document.getElementById('btn-folder'),
@@ -347,6 +362,11 @@ export class PlayerUIController {
 
   _bindEvents() {
     this.el.btnConnect.addEventListener('click', () => this.handlers.onConnect());
+    this.el.btnTheme?.addEventListener('click', () => {
+      const nextTheme = this.theme === 'dark' ? 'light' : 'dark';
+      this.setTheme(nextTheme);
+      this.handlers.onThemeChange?.(nextTheme);
+    });
     this.el.reconnectBtn.addEventListener('click', () => this.handlers.onConnect());
     this.el.btnFolder.addEventListener('click', () => this.handlers.onOpenFolderSheet());
     this.el.btnRefreshFolder.addEventListener('click', () => this.handlers.onRefreshFolder());
@@ -578,6 +598,30 @@ export class PlayerUIController {
     } catch {
       // Ignore metadata errors on older browsers.
     }
+  }
+
+  setTheme(theme) {
+    const normalized = normalizeTheme(theme) || 'light';
+    this.theme = normalized;
+    document.documentElement.dataset.theme = normalized;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', normalized === 'dark' ? '#090F16' : '#FFFFFF');
+    }
+    this._renderThemeIcon(normalized);
+  }
+
+  _renderThemeIcon(theme) {
+    if (!this.el.btnTheme || !this.el.themeIconMoon || !this.el.themeIconSun) return;
+    const isDark = theme === 'dark';
+    // Toggle both `.is-hidden` and `hidden` attribute because SVGElement lacks HTMLElement.hidden.
+    this.el.themeIconMoon.classList.toggle('is-hidden', isDark);
+    this.el.themeIconMoon.toggleAttribute('hidden', isDark);
+    this.el.themeIconSun.classList.toggle('is-hidden', !isDark);
+    this.el.themeIconSun.toggleAttribute('hidden', !isDark);
+    const label = isDark ? '낮모드로 전환' : '밤모드로 전환';
+    this.el.btnTheme.setAttribute('aria-label', label);
+    this.el.btnTheme.setAttribute('title', label);
   }
 
   setConfigReady(ready) {

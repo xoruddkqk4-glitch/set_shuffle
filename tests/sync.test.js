@@ -11,7 +11,7 @@ import {
   TokenExpiredError,
 } from '../js/drive.js';
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
-import { computeSeekTime, normalizePlaybackRate } from '../js/player.js';
+import { computeSeekTime, normalizePlaybackRate, normalizeTheme } from '../js/player.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -460,4 +460,16 @@ test('10초 전/후 이동(computeSeekTime) 범위 클램핑 및 예외 처리',
   assert.equal(computeSeekTime(115, 120, 10), 120);
   assert.equal(computeSeekTime(0, 0, 10), null);
   assert.equal(computeSeekTime(10, NaN, -10), null);
+});
+
+test('낮/밤 모드 정규화(normalizeTheme) 및 기기 저장소(meta.theme) 유지', async () => {
+  assert.equal(normalizeTheme('light'), 'light');
+  assert.equal(normalizeTheme('dark'), 'dark');
+  assert.equal(normalizeTheme('auto'), null);
+  assert.equal(normalizeTheme(null), null);
+  assert.equal(normalizeTheme(undefined), null);
+
+  const store = new MemoryStore();
+  await store.setMeta('theme', 'dark');
+  assert.equal(await store.getMeta('theme'), 'dark');
 });

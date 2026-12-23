@@ -624,6 +624,17 @@ function handleSpeedChange(rate) {
   });
 }
 
+function handleThemeChange(theme) {
+  try {
+    localStorage.setItem('setshuffle_theme', theme);
+  } catch {
+    // Ignore storage quota or private browsing restrictions.
+  }
+  store.setMeta('theme', theme).catch(() => {
+    // Non-fatal: active session and localStorage still keep the theme.
+  });
+}
+
 async function bootstrap() {
   ui = new PlayerUIController({
     onConnect: handleConnect,
@@ -641,13 +652,34 @@ async function bootstrap() {
     onResolveConflict: handleResolveConflict,
     onRetryPermissionSync: handleRetryPermissionSync,
     onSpeedChange: handleSpeedChange,
+    onThemeChange: handleThemeChange,
   });
 
   ui.setConfigReady(isConfigReady(CONFIG));
   ui.setConnected(false);
 
-  // Restore saved playback speed and last folder progress from IndexedDB immediately.
+  // Restore saved theme, playback speed, and last folder progress from IndexedDB immediately.
   try {
+    let savedLocalTheme = null;
+    try {
+      savedLocalTheme = localStorage.getItem('setshuffle_theme');
+    } catch {
+      savedLocalTheme = null;
+    }
+    const savedDbTheme = await store.getMeta('theme');
+    if (savedLocalTheme === 'dark' || savedLocalTheme === 'light') {
+      ui.setTheme(savedLocalTheme);
+    } else if (savedDbTheme === 'dark' || savedDbTheme === 'light') {
+      ui.setTheme(savedDbTheme);
+      try {
+        localStorage.setItem('setshuffle_theme', savedDbTheme);
+      } catch {
+        // Ignore storage restrictions.
+      }
+    } else {
+      ui.setTheme(ui.theme);
+    }
+
     const savedRate = await store.getMeta('playbackRate');
     ui.setPlaybackRate(savedRate !== null ? savedRate : 1);
 
