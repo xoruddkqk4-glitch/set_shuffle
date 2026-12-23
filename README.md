@@ -183,3 +183,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-23 20:19] 업데이트 이력 (Commit ID: 503a7dd)
 - **수정 내용**: Google Drive 랜덤 MP3 플레이어 "SetShuffle" 웹앱 전체 구현(`index.html`, `styles.css`, `js/state.js`, `js/drive.js`, `js/storage.js`, `js/player.js`, `js/app.js`, `js/config.example.js`), 자동 테스트(`tests/state.test.js`, `tests/sync.test.js`), `.gitignore` 및 GitHub Actions Secrets 기반 Pages 자동 배포 워크플로(`.github/workflows/deploy.yml`) 추가
 - **검증 결과**: `node --check` 전체 JS 구문 통과, `node --test tests/state.test.js tests/sync.test.js` 19/19 통과, 워크플로 `js/config.js` 생성 스크립트 검증 통과 (`js/config.js`는 `.gitignore`로 커밋 제외 확인)
+
+## [2026-12-23 20:29] 업데이트 이력 (Commit ID: fca6dad)
+- **수정 내용**: Apple DesignMD 원문(`DESIGN.md`) 반영 및 `/impeccable-all` 25개 전수 검증 개선안 적용(`styles.css`, `index.html`, `js/player.js`, `.plans/2026-12-23_2021_impeccable_all_implementation_plan.md`) — Apple Light 컬러블로킹 팔레트·타이포그래피 램프·필 버튼(44px)·포커스 링·모달 접근성(`aria-labelledby`, `Escape`, 스크롤 잠금)·빈 상태 3단계 온보딩·로딩 `aria-busy` 반영
+- **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories (`10 + 1 → 0`), `impeccable doctor` No drift, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 19/19 통과
