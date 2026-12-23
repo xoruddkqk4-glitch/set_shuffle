@@ -206,3 +206,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-23 21:40] 업데이트 이력 (Commit ID: 870294a)
 - **수정 내용**: 재생 컨트롤 5버튼을 2행 레이아웃으로 재구성(`index.html`, `styles.css`) — 윗행 1/3 균등 둥근 버튼(`10초전`, `재생|일시정지`, `10초후`), 아래행 1/2 균등 각진 직사각형 버튼(`이전`, `이후`)
 - **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 22/22 통과
+
+## [2026-12-23 21:59] 업데이트 이력 (Commit ID: b3fc713)
+- **수정 내용**: Apple `DESIGN.md` `themes.light` / `themes.dark` 팔레트 기반 낮모드·밤모드 전환 기능 추가(`index.html`, `styles.css`, `js/player.js`, `js/app.js`, `tests/sync.test.js`) — 깜빡임 방지 초기 부트 스크립트, 상단 44×44 달/해 토글 버튼(`#btn-theme`), `localStorage` + IndexedDB(`meta.theme`) 영속 저장, `<meta name="theme-color">` 동적 갱신
+- **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 23/23 통과
