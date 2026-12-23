@@ -190,3 +190,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-23 20:29] 업데이트 이력 (Commit ID: fca6dad)
 - **수정 내용**: Apple DesignMD 원문(`DESIGN.md`) 반영 및 `/impeccable-all` 25개 전수 검증 개선안 적용(`styles.css`, `index.html`, `js/player.js`, `.plans/2026-12-23_2021_impeccable_all_implementation_plan.md`) — Apple Light 컬러블로킹 팔레트·타이포그래피 램프·필 버튼(44px)·포커스 링·모달 접근성(`aria-labelledby`, `Escape`, 스크롤 잠금)·빈 상태 3단계 온보딩·로딩 `aria-busy` 반영
 - **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories (`10 + 1 → 0`), `impeccable doctor` No drift, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 19/19 통과
+
+## [2026-12-23 21:13] 업데이트 이력 (Commit ID: 7c4e5a2)
+- **수정 내용**: MP3 재생 속도 조절 기능(`0.75x / 1.0x / 1.25x / 1.5x / 2.0x`, 음정 유지, IndexedDB `meta.playbackRate` 영속 저장, 곡 전환 시 속도 자동 재적용) 추가(`index.html`, `styles.css`, `js/player.js`, `js/app.js`, `tests/sync.test.js`) 및 `README.md`에 라이브 웹앱 URL(`https://xoruddkqk4-glitch.github.io/set_shuffle/`) 반영
+- **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 20/20 통과
