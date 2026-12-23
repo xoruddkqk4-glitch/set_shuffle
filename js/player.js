@@ -1,5 +1,25 @@
 import { computeStats } from './state.js';
 
+export const PLAYBACK_RATES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
+
+/**
+ * Normalizes a requested playback rate to one of the supported presets.
+ * Invalid, non-finite, or unsupported values fall back to `1`.
+ * @param {unknown} rate
+ * @returns {number}
+ */
+export function normalizePlaybackRate(rate) {
+  const num = Number(rate);
+  if (!Number.isFinite(num)) return 1;
+  return PLAYBACK_RATES.includes(num) ? num : 1;
+}
+
+function formatPlaybackRate(rate) {
+  if (Number.isInteger(rate)) return `${rate.toFixed(1)}x`;
+  if (rate === 1.5) return '1.5x';
+  return `${rate.toFixed(2)}x`;
+}
+
 /**
  * Detects whether programmatic `HTMLAudioElement.volume` control works on this device.
  * On iOS Safari, `audio.volume` is read-only (stuck at 1).
@@ -214,6 +234,7 @@ export class PlayerUIController {
     this.lastAllowedTime = 0;
     this.isProgrammaticSeek = false;
     this.isLoadingTrack = false;
+    this.playbackRate = 1;
     this._toastTimer = null;
     this._activeModal = null;
 
@@ -251,6 +272,8 @@ export class PlayerUIController {
       btnNext: document.getElementById('btn-next'),
       trackPlayCount: document.getElementById('track-play-count'),
       totalPlayCount: document.getElementById('total-play-count'),
+      speedValue: document.getElementById('speed-value'),
+      speedButtons: Array.from(document.querySelectorAll('.speed-btn')),
       volumeSection: document.getElementById('volume-section'),
       volumeSlider: document.getElementById('volume-slider'),
       volumeValue: document.getElementById('volume-value'),
@@ -320,6 +343,14 @@ export class PlayerUIController {
 
     this.el.btnWarningClose.addEventListener('click', () => this.hideModal(this.el.warningModal));
 
+    for (const btn of this.el.speedButtons) {
+      btn.addEventListener('click', () => {
+        const rate = normalizePlaybackRate(btn.dataset.rate);
+        this.setPlaybackRate(rate);
+        this.handlers.onSpeedChange?.(this.playbackRate);
+      });
+    }
+
     // Close non-destructive modals with Escape (conflict modal requires an explicit choice).
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !this._activeModal) return;
@@ -336,6 +367,7 @@ export class PlayerUIController {
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
+      this._applyPlaybackRateToAudio();
       this._renderProgress();
     });
 
@@ -396,6 +428,31 @@ export class PlayerUIController {
       this.audio.volume = Math.min(Math.max(pct / 100, 0), 1);
       this.el.volumeValue.textContent = `${pct}%`;
     });
+  }
+
+  _applyPlaybackRateToAudio() {
+    this.audio.defaultPlaybackRate = this.playbackRate;
+    this.audio.playbackRate = this.playbackRate;
+    if ('preservesPitch' in this.audio) {
+      this.audio.preservesPitch = true;
+    } else if ('webkitPreservesPitch' in this.audio) {
+      this.audio.webkitPreservesPitch = true;
+    }
+  }
+
+  setPlaybackRate(rate) {
+    const normalized = normalizePlaybackRate(rate);
+    this.playbackRate = normalized;
+    this._applyPlaybackRateToAudio();
+
+    if (this.el.speedValue) {
+      this.el.speedValue.textContent = formatPlaybackRate(normalized);
+    }
+    for (const btn of this.el.speedButtons) {
+      const isActive = normalizePlaybackRate(btn.dataset.rate) === normalized;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
   }
 
   _disableMediaSessionSeek() {
@@ -554,6 +611,7 @@ export class PlayerUIController {
     this.isProgrammaticSeek = true;
 
     this.audio.src = blobUrl;
+    this._applyPlaybackRateToAudio();
     try {
       this.audio.currentTime = 0;
     } catch {

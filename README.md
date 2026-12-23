@@ -4,6 +4,8 @@
 
 현재 **SET**에 포함된 모든 MP3를 한 번씩 끝까지(`ended`) 들어야 다음 SET으로 넘어가며, 진행 상황은 기기(IndexedDB)와 폴더 안의 `play_history.json`에 저장됩니다.
 
+- **라이브 웹앱**: https://xoruddkqk4-glitch.github.io/set_shuffle/
+
 ---
 
 ## 주요 기능 및 규칙
@@ -18,6 +20,7 @@
   - 재생 막대는 **표시 전용**이며, Media Session 잠금 화면 컨트롤에서도 탐색(`seekto`, `seekbackward`, `seekforward`)을 `null`로 비활성화합니다. (일부 OS 잠금 화면 자체 스크러버에 대응하는 `seeking` 소프트 가드 포함)
   - **다음 곡**: 횟수 증가 없이 현재 곡을 `queue` 맨 뒤로 이동합니다(1곡 남으면 처음부터 재생).
   - **이전 곡**: `isReplayingPrevious` 플래그를 켜서 직전 곡을 다시 듣기만 합니다. 이전 곡 재생이 끝나 `ended`가 발생해도 완료 처리(`finishTrack`)를 실행하지 않고 즉시 `queue[0]`을 처음부터 재생합니다.
+  - **재생 속도 조절**: `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x` 프리셋을 지원하며 음정 유지(`preservesPitch`)가 적용됩니다. 선택한 속도는 기기(IndexedDB)에 저장되어 곡이 바뀌거나 새로고침해도 유지됩니다.
   - 최초 재생은 반드시 사용자가 재생 버튼을 눌러 시작합니다.
 - **폴더 동기화 & `play_history.json` 보호**
   - 선택한 폴더 바로 아래의 MP3만 대상이며 하위 폴더는 제외합니다.
@@ -133,7 +136,7 @@ export const CONFIG = Object.freeze({
 2. 저장소 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 변경합니다.
 3. `main` 브랜치에 푸시하거나 **Actions → Deploy SetShuffle to GitHub Pages → Run workflow**로 수동 실행합니다.
    - 워크플로가 자동 테스트(`node --test`)를 통과하면 `_site/js/config.js`를 생성하고 GitHub Pages로 배포합니다.
-4. 발급된 `https://<github-username>.github.io/<repo-name>/`로 접속해 사용합니다.
+4. 발급된 https://xoruddkqk4-glitch.github.io/set_shuffle/ 로 접속해 사용합니다.
 
 > **보안 참고**: Git 저장소와 커밋 이력에는 키가 남지 않지만, 배포된 웹 페이지의 브라우저 JavaScript 파일(`_site/js/config.js`)에는 실행 특성상 값이 포함됩니다. 따라서 Google Cloud Console의 **승인된 JavaScript 원본**, **API 키 제한(웹사이트 + Google Picker API만 허용)**, **OAuth 테스트 사용자 제한**을 반드시 함께 설정하세요.
 

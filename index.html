@@ -153,6 +153,20 @@
       </section>
 
       <section class="utility-panel">
+        <div class="speed-section">
+          <div class="speed-header">
+            <span class="speed-label">재생 속도</span>
+            <span id="speed-value" class="speed-value">1.0x</span>
+          </div>
+          <div id="speed-controls" class="speed-pills" role="group" aria-label="재생 속도 선택">
+            <button type="button" class="speed-btn" data-rate="0.75" aria-pressed="false">0.75x</button>
+            <button type="button" class="speed-btn is-active" data-rate="1" aria-pressed="true">1.0x</button>
+            <button type="button" class="speed-btn" data-rate="1.25" aria-pressed="false">1.25x</button>
+            <button type="button" class="speed-btn" data-rate="1.5" aria-pressed="false">1.5x</button>
+            <button type="button" class="speed-btn" data-rate="2" aria-pressed="false">2.0x</button>
+          </div>
+        </div>
+
         <div id="volume-section" class="volume-row">
           <label for="volume-slider" class="volume-label">볼륨</label>
           <input

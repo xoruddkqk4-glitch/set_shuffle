@@ -654,6 +654,68 @@ code {
   gap: var(--space-sm);
 }
 
+.speed-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+}
+
+.speed-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.speed-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-body);
+}
+
+.speed-value {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-primary-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-pills {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: var(--space-xxs);
+}
+
+.speed-btn {
+  min-height: 44px;
+  padding: var(--space-xxs) 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-full);
+  background-color: var(--color-canvas);
+  color: var(--color-body);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.speed-btn:hover:not(.is-active) {
+  background-color: var(--color-surface);
+}
+
+.speed-btn.is-active {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.speed-btn.is-active:hover {
+  background-color: var(--color-primary-hover);
+  border-color: var(--color-primary-hover);
+}
+
 .volume-row {
   display: flex;
   align-items: center;

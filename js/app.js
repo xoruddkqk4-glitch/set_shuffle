@@ -560,6 +560,12 @@ async function handleRetryPermissionSync() {
   await loadAndSyncFolder(appState.folderId, appState.folderName);
 }
 
+function handleSpeedChange(rate) {
+  store.setMeta('playbackRate', rate).catch(() => {
+    // Non-fatal: current session still applies the chosen speed.
+  });
+}
+
 async function bootstrap() {
   ui = new PlayerUIController({
     onConnect: handleConnect,
@@ -573,13 +579,17 @@ async function bootstrap() {
     onBackupConflict: handleBackupConflict,
     onResolveConflict: handleResolveConflict,
     onRetryPermissionSync: handleRetryPermissionSync,
+    onSpeedChange: handleSpeedChange,
   });
 
   ui.setConfigReady(isConfigReady(CONFIG));
   ui.setConnected(false);
 
-  // Restore last folder progress from IndexedDB immediately (before re-auth).
+  // Restore saved playback speed and last folder progress from IndexedDB immediately.
   try {
+    const savedRate = await store.getMeta('playbackRate');
+    ui.setPlaybackRate(savedRate !== null ? savedRate : 1);
+
     const lastFolderId = await store.getMeta('lastFolderId');
     if (lastFolderId) {
       const record = await store.getFolderRecord(lastFolderId);

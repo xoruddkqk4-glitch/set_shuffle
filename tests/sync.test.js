@@ -11,6 +11,7 @@ import {
   TokenExpiredError,
 } from '../js/drive.js';
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
+import { normalizePlaybackRate } from '../js/player.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -399,4 +400,20 @@ test('손상된 play_history.json 및 중복 파일 감지', async () => {
   assert.deepEqual(classified.mp3Files, [
     { id: 'm1', name: 'song.MP3', mimeType: 'application/octet-stream' },
   ]);
+});
+
+test('재생 속도 정규화 및 기기 저장소(meta.playbackRate) 유지', async () => {
+  assert.equal(normalizePlaybackRate(0.75), 0.75);
+  assert.equal(normalizePlaybackRate(1), 1);
+  assert.equal(normalizePlaybackRate(1.25), 1.25);
+  assert.equal(normalizePlaybackRate(1.5), 1.5);
+  assert.equal(normalizePlaybackRate(2), 2);
+  assert.equal(normalizePlaybackRate('1.25'), 1.25);
+  assert.equal(normalizePlaybackRate(3.5), 1);
+  assert.equal(normalizePlaybackRate(NaN), 1);
+  assert.equal(normalizePlaybackRate(undefined), 1);
+
+  const store = new MemoryStore();
+  await store.setMeta('playbackRate', 1.5);
+  assert.equal(await store.getMeta('playbackRate'), 1.5);
 });
