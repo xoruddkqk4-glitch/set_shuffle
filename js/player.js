@@ -32,6 +32,79 @@ export function computeSeekTime(currentTime, duration, deltaSeconds) {
   return Math.min(Math.max(currentTime + deltaSeconds, 0), duration);
 }
 
+export const MIN_LOOP_GAP_SECONDS = 0.5;
+
+/**
+ * Toggles the A-B repeat start point (`[`).
+ * Setting `[` while unset marks `start`; pressing `[` when already set clears the loop.
+ * @param {{ start: number | null, end: number | null }} loopState
+ * @param {number} currentTime
+ * @param {number} duration
+ * @returns {{ next: { start: number | null, end: number | null }, action: 'invalid' | 'cleared' | 'set_start' }}
+ */
+export function toggleLoopStart(loopState, currentTime, duration) {
+  if (
+    !Number.isFinite(currentTime) ||
+    !Number.isFinite(duration) ||
+    duration <= 0
+  ) {
+    return { next: loopState, action: 'invalid' };
+  }
+  const time = Math.min(Math.max(currentTime, 0), duration);
+  if (loopState?.start !== null && loopState?.start !== undefined) {
+    return { next: { start: null, end: null }, action: 'cleared' };
+  }
+  return { next: { start: time, end: null }, action: 'set_start' };
+}
+
+/**
+ * Toggles the A-B repeat end point (`]`).
+ * If `[` is unset and `currentTime >= MIN_LOOP_GAP_SECONDS`, loops from `0` to `currentTime`.
+ * Pressing `]` while an end point is already set clears the loop.
+ * @param {{ start: number | null, end: number | null }} loopState
+ * @param {number} currentTime
+ * @param {number} duration
+ * @returns {{ next: { start: number | null, end: number | null }, action: 'invalid' | 'cleared' | 'need_start' | 'end_before_start' | 'loop_active' }}
+ */
+export function toggleLoopEnd(loopState, currentTime, duration) {
+  if (
+    !Number.isFinite(currentTime) ||
+    !Number.isFinite(duration) ||
+    duration <= 0
+  ) {
+    return { next: loopState, action: 'invalid' };
+  }
+  const time = Math.min(Math.max(currentTime, 0), duration);
+  if (loopState?.end !== null && loopState?.end !== undefined) {
+    return { next: { start: null, end: null }, action: 'cleared' };
+  }
+  const effectiveStart =
+    loopState?.start !== null && loopState?.start !== undefined ? loopState.start : 0;
+  if (time < effectiveStart + MIN_LOOP_GAP_SECONDS) {
+    return {
+      next: loopState,
+      action: loopState?.start == null ? 'need_start' : 'end_before_start',
+    };
+  }
+  return { next: { start: effectiveStart, end: time }, action: 'loop_active' };
+}
+
+/**
+ * Returns whether playback should jump back to the loop start position.
+ * @param {{ start: number | null, end: number | null }} loopState
+ * @param {number} currentTime
+ * @returns {boolean}
+ */
+export function shouldLoopBack(loopState, currentTime) {
+  return Boolean(
+    loopState &&
+      loopState.start !== null &&
+      loopState.end !== null &&
+      Number.isFinite(currentTime) &&
+      currentTime >= loopState.end
+  );
+}
+
 /**
  * Normalizes a requested playback rate to one of the supported presets.
  * Invalid, non-finite, or unsupported values fall back to `1`.
@@ -265,6 +338,8 @@ export class PlayerUIController {
     this.isProgrammaticSeek = false;
     this.isLoadingTrack = false;
     this.playbackRate = 1;
+    this.loop = { start: null, end: null };
+    this._loopMonitorId = null;
     this.theme = normalizeTheme(document.documentElement?.dataset?.theme) || 'light';
     this._toastTimer = null;
     this._activeModal = null;
@@ -272,6 +347,7 @@ export class PlayerUIController {
     this._cacheElements();
     this._bindEvents();
     this._initVolume();
+    this._renderLoopUI();
     this._renderThemeIcon(this.theme);
     this._disableMediaSessionSeek();
   }
@@ -298,8 +374,13 @@ export class PlayerUIController {
       trackSubtitle: document.getElementById('track-subtitle'),
       progressBar: document.getElementById('progress-bar'),
       progressFill: document.getElementById('progress-fill'),
+      progressLoopRange: document.getElementById('progress-loop-range'),
       timeCurrent: document.getElementById('time-current'),
       timeTotal: document.getElementById('time-total'),
+      btnLoopStart: document.getElementById('btn-loop-start'),
+      btnLoopEnd: document.getElementById('btn-loop-end'),
+      loopStartLabel: document.getElementById('loop-start-label'),
+      loopEndLabel: document.getElementById('loop-end-label'),
       btnPrev: document.getElementById('btn-prev'),
       btnSeekBack: document.getElementById('btn-seek-back'),
       btnPlayPause: document.getElementById('btn-play-pause'),
@@ -376,6 +457,8 @@ export class PlayerUIController {
       this.handlers.onPickNewFolder();
     });
     this.el.btnPlayPause.addEventListener('click', () => this.handlers.onTogglePlayPause());
+    this.el.btnLoopStart?.addEventListener('click', () => this.handleLoopStartClick());
+    this.el.btnLoopEnd?.addEventListener('click', () => this.handleLoopEndClick());
     this.el.btnSeekBack.addEventListener('click', () => this.seekBy(-10));
     this.el.btnSeekForward.addEventListener('click', () => this.seekBy(10));
     this.el.btnNext.addEventListener('click', () => this.handlers.onNext());
@@ -441,11 +524,16 @@ export class PlayerUIController {
       if (!this.isProgrammaticSeek) {
         this.lastAllowedTime = this.audio.currentTime;
       }
+      if (shouldLoopBack(this.loop, this.audio.currentTime)) {
+        this._jumpToLoopStart(false);
+        return;
+      }
       this._renderProgress();
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
       this._applyPlaybackRateToAudio();
+      this._renderLoopUI();
       this._renderProgress();
     });
 
@@ -468,6 +556,7 @@ export class PlayerUIController {
       this._renderPlayPauseIcon(true);
       this.el.playerCard?.classList.add('is-playing');
       this._setMediaSessionPlaybackState('playing');
+      this._syncLoopMonitor();
       if (this.el.replayBadge.hidden) {
         this.el.trackSubtitle.textContent = '재생 중';
       }
@@ -480,6 +569,7 @@ export class PlayerUIController {
       this._renderPlayPauseIcon(false);
       this.el.playerCard?.classList.remove('is-playing');
       this._setMediaSessionPlaybackState('paused');
+      this._stopLoopMonitor();
       if (this.activeTrackId && !this.audio.ended && this.el.replayBadge.hidden) {
         this.el.trackSubtitle.textContent = '일시정지됨';
       }
@@ -489,7 +579,12 @@ export class PlayerUIController {
     this.audio.addEventListener('ended', () => {
       const token = this.playbackToken;
       const trackId = this.activeTrackId;
-      if (!trackId || this.endedHandledForToken === token) return;
+      if (!trackId) return;
+      if (this.isLoopActive()) {
+        this._jumpToLoopStart(true);
+        return;
+      }
+      if (this.endedHandledForToken === token) return;
       this.endedHandledForToken = token;
       this._renderProgress(true);
       this.handlers.onTrackEnded(trackId);
@@ -673,11 +768,14 @@ export class PlayerUIController {
       this.el.trackPlayCount.textContent = '0';
       this.el.totalPlayCount.textContent = '0';
       this.el.btnPlayPause.disabled = true;
+      this.el.btnLoopStart.disabled = true;
+      this.el.btnLoopEnd.disabled = true;
       this.el.btnSeekBack.disabled = true;
       this.el.btnSeekForward.disabled = true;
       this.el.btnNext.disabled = true;
       this.el.btnPrev.disabled = true;
       this.el.btnReset.disabled = true;
+      this.clearLoop({ silent: true });
       this._renderProgress(false, true);
       return;
     }
@@ -693,10 +791,13 @@ export class PlayerUIController {
       this.el.trackSubtitle.textContent = '선택한 폴더 바로 아래에 MP3 파일을 추가한 뒤 동기화하세요.';
       this.el.trackPlayCount.textContent = '0';
       this.el.btnPlayPause.disabled = true;
+      this.el.btnLoopStart.disabled = true;
+      this.el.btnLoopEnd.disabled = true;
       this.el.btnSeekBack.disabled = true;
       this.el.btnSeekForward.disabled = true;
       this.el.btnNext.disabled = true;
       this.el.btnPrev.disabled = true;
+      this.clearLoop({ silent: true });
       this._renderProgress(false, true);
       return;
     }
@@ -719,6 +820,8 @@ export class PlayerUIController {
 
     this.el.trackPlayCount.textContent = String(stats.currentTrackPlayCount);
     this.el.btnPlayPause.disabled = false;
+    this.el.btnLoopStart.disabled = false;
+    this.el.btnLoopEnd.disabled = false;
     this.el.btnSeekBack.disabled = false;
     this.el.btnSeekForward.disabled = false;
     this.el.btnNext.disabled = false;
@@ -738,6 +841,7 @@ export class PlayerUIController {
    * Increments `playbackToken` so stale `ended` events are ignored.
    */
   async loadAndPlay(trackId, blobUrl) {
+    this.clearLoop({ silent: true });
     this.playbackToken += 1;
     const token = this.playbackToken;
     this.activeTrackId = trackId;
@@ -769,6 +873,7 @@ export class PlayerUIController {
   }
 
   restartCurrentTrack() {
+    this.clearLoop({ silent: true });
     this.endedHandledForToken = -1;
     this.lastAllowedTime = 0;
     this.isProgrammaticSeek = true;
@@ -815,7 +920,156 @@ export class PlayerUIController {
     }
   }
 
+  isLoopActive() {
+    return this.loop.start !== null && this.loop.end !== null;
+  }
+
+  handleLoopStartClick() {
+    if (!this.activeTrackId || !this.audio.getAttribute('src')) {
+      this.showToast('재생을 먼저 시작해 주세요.');
+      return;
+    }
+    const wasActive = this.isLoopActive();
+    const res = toggleLoopStart(this.loop, this.audio.currentTime, this.audio.duration);
+    if (res.action === 'invalid') return;
+
+    this.loop = res.next;
+    this._syncLoopMonitor();
+    this._renderLoopUI();
+
+    if (res.action === 'set_start') {
+      this.showToast(`반복 시작 지점: ${formatTime(this.loop.start)}`);
+    } else if (res.action === 'cleared') {
+      this.showToast(wasActive ? '구간 반복을 해제했습니다.' : '반복 시작 지점을 해제했습니다.');
+    }
+  }
+
+  handleLoopEndClick() {
+    if (!this.activeTrackId || !this.audio.getAttribute('src')) {
+      this.showToast('재생을 먼저 시작해 주세요.');
+      return;
+    }
+    const res = toggleLoopEnd(this.loop, this.audio.currentTime, this.audio.duration);
+    if (res.action === 'invalid') return;
+    if (res.action === 'need_start') {
+      this.showToast('먼저 반복 시작([) 지점을 설정해 주세요.');
+      return;
+    }
+    if (res.action === 'end_before_start') {
+      this.showToast('반복 끝 지점은 시작 지점보다 뒤에 있어야 합니다.');
+      return;
+    }
+    if (res.action === 'cleared') {
+      this.loop = res.next;
+      this._syncLoopMonitor();
+      this._renderLoopUI();
+      this.showToast('구간 반복을 해제했습니다.');
+      return;
+    }
+    if (res.action === 'loop_active') {
+      this.loop = res.next;
+      this._renderLoopUI();
+      this._jumpToLoopStart(false);
+      this._syncLoopMonitor();
+      this.showToast(`구간 반복 시작: ${formatTime(this.loop.start)} ~ ${formatTime(this.loop.end)}`);
+    }
+  }
+
+  clearLoop({ silent = false } = {}) {
+    this.loop = { start: null, end: null };
+    this._stopLoopMonitor();
+    this._renderLoopUI();
+    if (!silent) {
+      this.showToast('구간 반복을 해제했습니다.');
+    }
+  }
+
+  _jumpToLoopStart(forcePlay = false) {
+    if (this.loop.start === null) return;
+    this.isProgrammaticSeek = true;
+    this.lastAllowedTime = this.loop.start;
+    try {
+      this.audio.currentTime = this.loop.start;
+    } finally {
+      this._renderProgress();
+      setTimeout(() => {
+        this.isProgrammaticSeek = false;
+      }, 100);
+    }
+    if (forcePlay) {
+      this.audio.play().catch(() => {});
+    }
+  }
+
+  _syncLoopMonitor() {
+    this._stopLoopMonitor();
+    if (!this.isLoopActive() || this.audio.paused) return;
+    this._loopMonitorId = setInterval(() => {
+      if (shouldLoopBack(this.loop, this.audio.currentTime)) {
+        this._jumpToLoopStart(false);
+      }
+    }, 50);
+  }
+
+  _stopLoopMonitor() {
+    if (this._loopMonitorId !== null) {
+      clearInterval(this._loopMonitorId);
+      this._loopMonitorId = null;
+    }
+  }
+
+  _renderLoopUI() {
+    const hasStart = this.loop.start !== null;
+    const isActive = this.isLoopActive();
+
+    if (this.el.btnLoopStart) {
+      this.el.btnLoopStart.classList.toggle('is-active', isActive);
+      this.el.btnLoopStart.classList.toggle('is-armed', hasStart && !isActive);
+      this.el.btnLoopStart.setAttribute('aria-pressed', hasStart ? 'true' : 'false');
+      this.el.btnLoopStart.setAttribute(
+        'aria-label',
+        hasStart ? `반복 시작 ${formatTime(this.loop.start)} (해제하려면 누르세요)` : '반복 시작 지점 설정'
+      );
+    }
+    if (this.el.loopStartLabel) {
+      this.el.loopStartLabel.textContent = hasStart ? formatTime(this.loop.start) : '';
+      this.el.loopStartLabel.hidden = !hasStart;
+    }
+
+    if (this.el.btnLoopEnd) {
+      this.el.btnLoopEnd.classList.toggle('is-active', isActive);
+      this.el.btnLoopEnd.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      this.el.btnLoopEnd.setAttribute(
+        'aria-label',
+        isActive ? `반복 끝 ${formatTime(this.loop.end)} (해제하려면 누르세요)` : '반복 끝 지점 설정'
+      );
+    }
+    if (this.el.loopEndLabel) {
+      this.el.loopEndLabel.textContent = isActive ? formatTime(this.loop.end) : '';
+      this.el.loopEndLabel.hidden = !isActive;
+    }
+
+    if (this.el.progressLoopRange) {
+      const duration = this.audio.duration;
+      if (Number.isFinite(duration) && duration > 0 && isActive) {
+        const leftPct = (this.loop.start / duration) * 100;
+        const widthPct = Math.max(((this.loop.end - this.loop.start) / duration) * 100, 1);
+        this.el.progressLoopRange.style.left = `${leftPct.toFixed(2)}%`;
+        this.el.progressLoopRange.style.width = `${widthPct.toFixed(2)}%`;
+        this.el.progressLoopRange.hidden = false;
+      } else if (Number.isFinite(duration) && duration > 0 && hasStart) {
+        const leftPct = (this.loop.start / duration) * 100;
+        this.el.progressLoopRange.style.left = `${leftPct.toFixed(2)}%`;
+        this.el.progressLoopRange.style.width = '3px';
+        this.el.progressLoopRange.hidden = false;
+      } else {
+        this.el.progressLoopRange.hidden = true;
+      }
+    }
+  }
+
   stopAndClear() {
+    this.clearLoop({ silent: true });
     this.playbackToken += 1;
     this.activeTrackId = null;
     this.endedHandledForToken = -1;

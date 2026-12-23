@@ -11,7 +11,14 @@ import {
   TokenExpiredError,
 } from '../js/drive.js';
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
-import { computeSeekTime, normalizePlaybackRate, normalizeTheme } from '../js/player.js';
+import {
+  computeSeekTime,
+  normalizePlaybackRate,
+  normalizeTheme,
+  shouldLoopBack,
+  toggleLoopEnd,
+  toggleLoopStart,
+} from '../js/player.js';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -472,4 +479,57 @@ test('낮/밤 모드 정규화(normalizeTheme) 및 기기 저장소(meta.theme) 
   const store = new MemoryStore();
   await store.setMeta('theme', 'dark');
   assert.equal(await store.getMeta('theme'), 'dark');
+});
+
+test('구간 반복 시작([)/끝(]) 상태 전이 및 shouldLoopBack 판정', () => {
+  const empty = { start: null, end: null };
+
+  // 유효하지 않은 시간/길이
+  assert.equal(toggleLoopStart(empty, 10, 0).action, 'invalid');
+  assert.equal(toggleLoopStart(empty, NaN, 120).action, 'invalid');
+  assert.equal(toggleLoopEnd(empty, 10, 0).action, 'invalid');
+  assert.equal(toggleLoopEnd(empty, 10, NaN).action, 'invalid');
+
+  // 시작 지점 설정 및 재클릭 해제
+  const started = toggleLoopStart(empty, 12, 120);
+  assert.equal(started.action, 'set_start');
+  assert.deepEqual(started.next, { start: 12, end: null });
+
+  const startCleared = toggleLoopStart(started.next, 20, 120);
+  assert.equal(startCleared.action, 'cleared');
+  assert.deepEqual(startCleared.next, empty);
+
+  // 시작 지점 이후 끝 지점 설정 -> 활성화
+  const endTooEarly = toggleLoopEnd(started.next, 12.2, 120);
+  assert.equal(endTooEarly.action, 'end_before_start');
+  assert.deepEqual(endTooEarly.next, started.next);
+
+  const active = toggleLoopEnd(started.next, 30, 120);
+  assert.equal(active.action, 'loop_active');
+  assert.deepEqual(active.next, { start: 12, end: 30 });
+
+  // shouldLoopBack 판정
+  assert.equal(shouldLoopBack(active.next, 29.9), false);
+  assert.equal(shouldLoopBack(active.next, 30), true);
+  assert.equal(shouldLoopBack(active.next, 31.2), true);
+  assert.equal(shouldLoopBack(started.next, 50), false);
+  assert.equal(shouldLoopBack(empty, 50), false);
+
+  // 활성화 상태에서 [ 또는 ] 클릭 시 양쪽 모두 해제
+  const clearedByStart = toggleLoopStart(active.next, 15, 120);
+  assert.equal(clearedByStart.action, 'cleared');
+  assert.deepEqual(clearedByStart.next, empty);
+
+  const clearedByEnd = toggleLoopEnd(active.next, 25, 120);
+  assert.equal(clearedByEnd.action, 'cleared');
+  assert.deepEqual(clearedByEnd.next, empty);
+
+  // 시작 지점 없이 ] 클릭: 0.5초 미만이면 need_start, 이상이면 0초~현재시간 반복
+  const needStart = toggleLoopEnd(empty, 0.3, 120);
+  assert.equal(needStart.action, 'need_start');
+  assert.deepEqual(needStart.next, empty);
+
+  const fromZero = toggleLoopEnd(empty, 15, 120);
+  assert.equal(fromZero.action, 'loop_active');
+  assert.deepEqual(fromZero.next, { start: 0, end: 15 });
 });

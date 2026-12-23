@@ -130,6 +130,7 @@
             aria-valuenow="0"
           >
             <div id="progress-fill" class="progress-fill"></div>
+            <div id="progress-loop-range" class="progress-loop-range" hidden></div>
           </div>
           <div class="time-row">
             <span id="time-current">0:00</span>
@@ -139,6 +140,32 @@
         </div>
 
         <div class="controls-stack">
+          <div class="controls-row controls-row-loop">
+            <button
+              id="btn-loop-start"
+              type="button"
+              class="control-btn control-rect control-loop"
+              aria-label="반복 시작 지점 설정"
+              aria-pressed="false"
+              disabled
+            >
+              <span class="loop-bracket" aria-hidden="true">[</span>
+              <span id="loop-start-label" class="control-label" hidden></span>
+            </button>
+
+            <button
+              id="btn-loop-end"
+              type="button"
+              class="control-btn control-rect control-loop"
+              aria-label="반복 끝 지점 설정"
+              aria-pressed="false"
+              disabled
+            >
+              <span id="loop-end-label" class="control-label" hidden></span>
+              <span class="loop-bracket" aria-hidden="true">]</span>
+            </button>
+          </div>
+
           <div class="controls-row controls-row-primary">
             <button
               id="btn-seek-back"
