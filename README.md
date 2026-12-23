@@ -194,3 +194,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-23 21:13] 업데이트 이력 (Commit ID: 7c4e5a2)
 - **수정 내용**: MP3 재생 속도 조절 기능(`0.75x / 1.0x / 1.25x / 1.5x / 2.0x`, 음정 유지, IndexedDB `meta.playbackRate` 영속 저장, 곡 전환 시 속도 자동 재적용) 추가(`index.html`, `styles.css`, `js/player.js`, `js/app.js`, `tests/sync.test.js`) 및 `README.md`에 라이브 웹앱 URL(`https://xoruddkqk4-glitch.github.io/set_shuffle/`) 반영
 - **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 20/20 통과
+
+## [2026-12-23 21:27] 업데이트 이력 (Commit ID: 9bfec4d)
+- **수정 내용**: 최근 폴더 1탭 전환 바텀 시트(`#modal-folders`, `listFolderRecords`) 및 Google Picker `내 드라이브` 루트 계층 탐색 개선(`js/drive.js`), 모바일 세로 화면 압축 및 재생 속도 5버튼 1줄 고정(`styles.css`), `기록 초기화`를 하단 접힘 `고급 관리` + 확인 체크박스 2중 안전장치로 보호(`index.html`, `js/player.js`, `js/app.js`), 웹앱 아이콘 4종(`icons/`), PWA `manifest.webmanifest`, 헤더 브랜드 아이콘·Media Session 아트워크 및 배포 워크플로(`.github/workflows/deploy.yml`) 반영
+- **검증 결과**: `impeccable detect .` 0 anti-patterns / 0 advisories, `manifest.webmanifest` JSON 검증 통과, `node --check` 전체 통과, `node --test tests/state.test.js tests/sync.test.js` 21/21 통과, 생성 아이콘 시각 검증 완료
