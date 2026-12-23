@@ -215,6 +215,7 @@ export class PlayerUIController {
     this.isProgrammaticSeek = false;
     this.isLoadingTrack = false;
     this._toastTimer = null;
+    this._activeModal = null;
 
     this._cacheElements();
     this._bindEvents();
@@ -232,6 +233,8 @@ export class PlayerUIController {
       btnConnect: document.getElementById('btn-connect'),
       btnFolder: document.getElementById('btn-folder'),
       btnRefreshFolder: document.getElementById('btn-refresh-folder'),
+      playerCard: document.querySelector('.player-card'),
+      emptyOnboarding: document.getElementById('empty-onboarding'),
       setNumber: document.getElementById('set-number'),
       setProgress: document.getElementById('set-progress'),
       replayBadge: document.getElementById('replay-badge'),
@@ -317,6 +320,13 @@ export class PlayerUIController {
 
     this.el.btnWarningClose.addEventListener('click', () => this.hideModal(this.el.warningModal));
 
+    // Close non-destructive modals with Escape (conflict modal requires an explicit choice).
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !this._activeModal) return;
+      if (this._activeModal === this.el.conflictModal) return;
+      this.hideModal(this._activeModal);
+    });
+
     // Audio events
     this.audio.addEventListener('timeupdate', () => {
       if (!this.isProgrammaticSeek) {
@@ -346,11 +356,13 @@ export class PlayerUIController {
 
     this.audio.addEventListener('play', () => {
       this._renderPlayPauseIcon(true);
+      this.el.playerCard?.classList.add('is-playing');
       this._setMediaSessionPlaybackState('playing');
     });
 
     this.audio.addEventListener('pause', () => {
       this._renderPlayPauseIcon(false);
+      this.el.playerCard?.classList.remove('is-playing');
       this._setMediaSessionPlaybackState('paused');
     });
 
@@ -451,12 +463,15 @@ export class PlayerUIController {
 
   setSyncStatus(status, detail = '') {
     const meta = SYNC_STATUS_META[status] || SYNC_STATUS_META.idle;
+    const text = detail ? `${meta.label} · ${detail}` : meta.label;
     this.el.syncBadge.className = `sync-badge ${meta.className}`;
-    this.el.syncBadge.textContent = detail ? `${meta.label} · ${detail}` : meta.label;
+    this.el.syncBadge.textContent = text;
+    this.el.syncBadge.title = text;
   }
 
   setLoading(isLoading, message = '') {
     this.isLoadingTrack = isLoading;
+    this.el.btnPlayPause.setAttribute('aria-busy', isLoading ? 'true' : 'false');
     if (isLoading && message) {
       this.el.trackSubtitle.textContent = message;
     }
@@ -465,6 +480,9 @@ export class PlayerUIController {
   renderState({ folderName, state, isReplayingPrevious, previousTrackName, hasPrevious, hasToken }) {
     const stats = computeStats(state);
     this.el.folderName.textContent = folderName || '선택된 폴더 없음';
+    if (this.el.emptyOnboarding) {
+      this.el.emptyOnboarding.hidden = Boolean(state);
+    }
 
     if (!state) {
       this.el.setNumber.textContent = 'SET -';
@@ -591,6 +609,7 @@ export class PlayerUIController {
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
+    this.el.playerCard?.classList.remove('is-playing');
     this._renderPlayPauseIcon(false);
     this._renderProgress(false, true);
   }
@@ -679,9 +698,22 @@ export class PlayerUIController {
 
   showModal(modalEl) {
     modalEl.hidden = false;
+    this._activeModal = modalEl;
+    document.body.classList.add('modal-open');
+    const firstBtn = modalEl.querySelector('button:not(:disabled)');
+    if (firstBtn && typeof firstBtn.focus === 'function') {
+      firstBtn.focus();
+    }
   }
 
   hideModal(modalEl) {
     modalEl.hidden = true;
+    if (this._activeModal === modalEl) {
+      this._activeModal = null;
+    }
+    const stillOpen = document.querySelector('.modal-backdrop:not([hidden])');
+    if (!stillOpen) {
+      document.body.classList.remove('modal-open');
+    }
   }
 }

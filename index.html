@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#ffffff" />
     <title>SetShuffle — Google Drive 랜덤 MP3 플레이어</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -32,7 +32,7 @@
               Google 연결
             </button>
             <button id="btn-refresh-folder" type="button" class="btn btn-ghost btn-sm" disabled>
-              새로고침
+              목록 동기화
             </button>
             <button id="btn-folder" type="button" class="btn btn-primary btn-sm">
               폴더 변경
@@ -71,6 +71,11 @@
           <p id="track-subtitle" class="track-subtitle">
             Google 연결 후 MP3 폴더를 고르면 시작됩니다.
           </p>
+          <ol id="empty-onboarding" class="empty-onboarding">
+            <li>Google 연결 버튼으로 Drive 권한을 허용하세요.</li>
+            <li>폴더 변경 버튼에서 MP3가 들어 있는 폴더를 고르세요.</li>
+            <li>재생 버튼을 누르면 SET 셔플이 시작됩니다.</li>
+          </ol>
         </div>
 
         <div class="display-progress-section">
@@ -179,9 +184,9 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <!-- Modal: Revision Conflict -->
-    <div id="modal-conflict" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div id="modal-conflict" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-conflict-title" hidden>
       <div class="modal-card">
-        <h3 class="modal-title">기록 충돌 감지</h3>
+        <h3 id="modal-conflict-title" class="modal-title">기록 충돌 감지</h3>
         <p class="modal-desc">
           다른 기기에서 변경된 기록이 감지되었습니다. 덮어쓰기 전에 선택하지 않을 쪽의 기록을
           JSON으로 먼저 백업할 수 있습니다.
@@ -228,9 +233,9 @@
     </div>
 
     <!-- Modal: drive.file 403/404 Permission Error -->
-    <div id="modal-permission" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div id="modal-permission" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-permission-title" hidden>
       <div class="modal-card">
-        <h3 class="modal-title">play_history.json 쓰기 권한 오류</h3>
+        <h3 id="modal-permission-title" class="modal-title">play_history.json 쓰기 권한 오류</h3>
         <p id="permission-detail" class="modal-desc"></p>
         <div class="guide-box">
           <p class="guide-title">원인</p>
@@ -252,7 +257,7 @@
     </div>
 
     <!-- Modal: Warning (Corrupted or Multiple History Files) -->
-    <div id="modal-warning" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div id="modal-warning" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="warning-title" hidden>
       <div class="modal-card">
         <h3 id="warning-title" class="modal-title">안내</h3>
         <p id="warning-message" class="modal-desc modal-preline"></p>
@@ -263,9 +268,9 @@
     </div>
 
     <!-- Modal: Reset Confirmation -->
-    <div id="modal-reset" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div id="modal-reset" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-reset-title" hidden>
       <div class="modal-card">
-        <h3 class="modal-title">기록을 초기화할까요?</h3>
+        <h3 id="modal-reset-title" class="modal-title">기록을 초기화할까요?</h3>
         <p class="modal-desc">
           현재 폴더의 SET 번호가 <strong>1</strong>로, 모든 곡의 누적 재생 횟수가
           <strong>0</strong>으로 초기화됩니다. 이 작업은 되돌릴 수 없습니다.
