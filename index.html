@@ -127,18 +127,23 @@
           <div
             id="progress-bar"
             class="progress-bar"
-            role="progressbar"
-            aria-label="재생 진행 상태 (표시 전용)"
+            role="slider"
+            tabindex="0"
+            aria-label="재생 위치 이동"
             aria-valuemin="0"
             aria-valuemax="100"
             aria-valuenow="0"
+            aria-valuetext="0:00 / 0:00"
           >
-            <div id="progress-fill" class="progress-fill"></div>
-            <div id="progress-loop-range" class="progress-loop-range" hidden></div>
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill"></div>
+              <div id="progress-loop-range" class="progress-loop-range" hidden></div>
+            </div>
+            <div id="progress-thumb" class="progress-thumb" aria-hidden="true"></div>
           </div>
           <div class="time-row">
             <span id="time-current">0:00</span>
-            <span class="seek-lock-label">표시 전용</span>
+            <span class="seek-lock-label">터치로 이동</span>
             <span id="time-total">0:00</span>
           </div>
         </div>

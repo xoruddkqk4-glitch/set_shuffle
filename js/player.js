@@ -32,6 +32,26 @@ export function computeSeekTime(currentTime, duration, deltaSeconds) {
   return Math.min(Math.max(currentTime + deltaSeconds, 0), duration);
 }
 
+/**
+ * Computes a clamped seek timestamp from a normalized progress bar ratio (`0..1`).
+ * Leaves a small end margin (default `0.5s`) so touching the right edge never
+ * triggers a spurious `ended` track completion.
+ * @param {number} ratio
+ * @param {number} duration
+ * @param {{ endMarginSeconds?: number }} [options]
+ * @returns {number | null}
+ */
+export function computeSeekTimeFromRatio(ratio, duration, { endMarginSeconds = 0.5 } = {}) {
+  if (!Number.isFinite(ratio) || !Number.isFinite(duration) || duration <= 0) {
+    return null;
+  }
+  const clampedRatio = Math.min(Math.max(ratio, 0), 1);
+  const raw = clampedRatio * duration;
+  const margin = Number.isFinite(endMarginSeconds) && endMarginSeconds > 0 ? endMarginSeconds : 0;
+  const maxTime = Math.max(0, duration - margin);
+  return Math.min(raw, maxTime);
+}
+
 export const MIN_LOOP_GAP_SECONDS = 0.5;
 
 /**
@@ -385,6 +405,9 @@ export class PlayerUIController {
     this.playbackRate = 1;
     this.loop = { start: null, end: null };
     this._loopMonitorId = null;
+    this._isScrubbing = false;
+    this._scrubPointerId = null;
+    this._scrubTargetTime = null;
     this.isRecordingClip = false;
     this.activeClipId = null;
     this.loadingClipId = null;
@@ -427,6 +450,7 @@ export class PlayerUIController {
       progressBar: document.getElementById('progress-bar'),
       progressFill: document.getElementById('progress-fill'),
       progressLoopRange: document.getElementById('progress-loop-range'),
+      progressThumb: document.getElementById('progress-thumb'),
       timeCurrent: document.getElementById('time-current'),
       timeTotal: document.getElementById('time-total'),
       btnLoopStart: document.getElementById('btn-loop-start'),
@@ -531,6 +555,105 @@ export class PlayerUIController {
     this.el.btnPrev.addEventListener('click', () => this.handlers.onPrevious());
     this.el.btnReset.addEventListener('click', () => this.showResetModal());
 
+    // Progress bar pointer seek (click, touch, drag) and keyboard slider controls.
+    if (this.el.progressBar) {
+      const canSeekBar = () =>
+        Boolean(
+          this.activeTrackId &&
+            this.audio.getAttribute('src') &&
+            Number.isFinite(this.audio.duration) &&
+            this.audio.duration > 0
+        );
+
+      this.el.progressBar.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (!canSeekBar()) {
+          this.showToast('재생을 먼저 시작해 주세요.');
+          return;
+        }
+        const target = computeSeekTimeFromRatio(
+          this._getRatioFromClientX(event.clientX),
+          this.audio.duration
+        );
+        if (target === null) return;
+        this._isScrubbing = true;
+        this._scrubPointerId = event.pointerId;
+        this._scrubTargetTime = target;
+        this.el.progressBar.classList.add('is-scrubbing');
+        try {
+          this.el.progressBar.setPointerCapture?.(event.pointerId);
+        } catch {
+          // Ignore environments where pointer capture is unavailable.
+        }
+        this._renderScrubPreview(target);
+      });
+
+      this.el.progressBar.addEventListener('pointermove', (event) => {
+        if (!this._isScrubbing || event.pointerId !== this._scrubPointerId) return;
+        const target = computeSeekTimeFromRatio(
+          this._getRatioFromClientX(event.clientX),
+          this.audio.duration
+        );
+        if (target === null) return;
+        this._scrubTargetTime = target;
+        this._renderScrubPreview(target);
+      });
+
+      const finishScrub = (event) => {
+        if (!this._isScrubbing || event.pointerId !== this._scrubPointerId) return;
+        try {
+          this.el.progressBar.releasePointerCapture?.(event.pointerId);
+        } catch {
+          // Ignore release failures.
+        }
+        const computed = computeSeekTimeFromRatio(
+          this._getRatioFromClientX(event.clientX),
+          this.audio.duration
+        );
+        const target = computed !== null ? computed : this._scrubTargetTime;
+        this._cancelScrub();
+        if (target !== null) {
+          this.seekToTime(target);
+        }
+      };
+
+      this.el.progressBar.addEventListener('pointerup', finishScrub);
+      this.el.progressBar.addEventListener('pointercancel', (event) => {
+        if (!this._isScrubbing || event.pointerId !== this._scrubPointerId) return;
+        try {
+          this.el.progressBar.releasePointerCapture?.(event.pointerId);
+        } catch {
+          // Ignore release failures.
+        }
+        this._cancelScrub({ restoreProgress: true });
+      });
+
+      this.el.progressBar.addEventListener('keydown', (event) => {
+        if (
+          event.key !== 'ArrowLeft' &&
+          event.key !== 'ArrowRight' &&
+          event.key !== 'Home' &&
+          event.key !== 'End'
+        ) {
+          return;
+        }
+        event.preventDefault();
+        if (!canSeekBar()) {
+          this.showToast('재생을 먼저 시작해 주세요.');
+          return;
+        }
+        if (event.key === 'ArrowLeft') {
+          this.seekToTime(this.audio.currentTime - 5);
+        } else if (event.key === 'ArrowRight') {
+          this.seekToTime(this.audio.currentTime + 5);
+        } else if (event.key === 'Home') {
+          this.seekToTime(0);
+        } else if (event.key === 'End') {
+          this.seekToTime(Math.max(0, this.audio.duration - 0.5));
+        }
+      });
+    }
+
     this.el.resetConfirmCheckbox.addEventListener('change', () => {
       this.el.btnResetConfirm.disabled = !this.el.resetConfirmCheckbox.checked;
     });
@@ -594,7 +717,9 @@ export class PlayerUIController {
         this._jumpToLoopStart(false);
         return;
       }
-      this._renderProgress();
+      if (!this._isScrubbing) {
+        this._renderProgress();
+      }
     });
 
     this.audio.addEventListener('loadedmetadata', () => {
@@ -1007,6 +1132,7 @@ export class PlayerUIController {
    * Increments `playbackToken` so stale `ended` events are ignored.
    */
   async loadAndPlay(trackId, blobUrl, startTime = 0) {
+    this._cancelScrub();
     this.clearLoop({ silent: true });
     this.playbackToken += 1;
     const token = this.playbackToken;
@@ -1071,6 +1197,60 @@ export class PlayerUIController {
 
     this._beginProgrammaticSeek(target, 150);
     this.audio.currentTime = target;
+    this._renderProgress();
+  }
+
+  _getRatioFromClientX(clientX) {
+    const rect = this.el.progressBar?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
+  }
+
+  _renderScrubPreview(targetSeconds) {
+    const duration = this.audio.duration;
+    const pct =
+      Number.isFinite(duration) && duration > 0
+        ? Math.min(Math.max((targetSeconds / duration) * 100, 0), 100)
+        : 0;
+    this.el.progressFill.style.width = `${pct.toFixed(1)}%`;
+    if (this.el.progressThumb) {
+      this.el.progressThumb.style.left = `${pct.toFixed(1)}%`;
+    }
+    this.el.progressBar.setAttribute('aria-valuenow', String(Math.round(pct)));
+    this.el.progressBar.setAttribute(
+      'aria-valuetext',
+      `${formatTime(targetSeconds)} / ${formatTime(duration)}`
+    );
+    this.el.timeCurrent.textContent = formatTime(targetSeconds);
+  }
+
+  _cancelScrub({ restoreProgress = false } = {}) {
+    this._isScrubbing = false;
+    this._scrubPointerId = null;
+    this._scrubTargetTime = null;
+    this.el.progressBar?.classList.remove('is-scrubbing');
+    if (restoreProgress) {
+      this._renderProgress();
+    }
+  }
+
+  seekToTime(targetSeconds) {
+    if (
+      !this.activeTrackId ||
+      !this.audio.getAttribute('src') ||
+      !Number.isFinite(this.audio.duration) ||
+      this.audio.duration <= 0
+    ) {
+      this.showToast('재생을 먼저 시작해 주세요.');
+      return;
+    }
+    const maxTime = Math.max(0, this.audio.duration - 0.5);
+    const clamped = Math.min(Math.max(targetSeconds, 0), maxTime);
+    if (this.isLoopActive() && (clamped < this.loop.start || clamped >= this.loop.end)) {
+      this.clearLoop({ silent: true });
+    }
+    this._beginProgrammaticSeek(clamped, 180);
+    this.audio.currentTime = clamped;
     this._renderProgress();
   }
 
@@ -1241,6 +1421,7 @@ export class PlayerUIController {
   }
 
   stopAndClear() {
+    this._cancelScrub();
     this.clearLoop({ silent: true });
     this.playbackToken += 1;
     this.activeTrackId = null;
@@ -1452,7 +1633,11 @@ export class PlayerUIController {
   _renderProgress(forceComplete = false, forceReset = false) {
     if (forceReset) {
       this.el.progressFill.style.width = '0%';
+      if (this.el.progressThumb) {
+        this.el.progressThumb.style.left = '0%';
+      }
       this.el.progressBar.setAttribute('aria-valuenow', '0');
+      this.el.progressBar.setAttribute('aria-valuetext', '0:00 / 0:00');
       this.el.timeCurrent.textContent = '0:00';
       this.el.timeTotal.textContent = '0:00';
       return;
@@ -1466,7 +1651,14 @@ export class PlayerUIController {
         : 0;
 
     this.el.progressFill.style.width = `${pct.toFixed(1)}%`;
+    if (this.el.progressThumb) {
+      this.el.progressThumb.style.left = `${pct.toFixed(1)}%`;
+    }
     this.el.progressBar.setAttribute('aria-valuenow', String(Math.round(pct)));
+    this.el.progressBar.setAttribute(
+      'aria-valuetext',
+      `${formatTime(current)} / ${formatTime(duration)}`
+    );
     this.el.timeCurrent.textContent = formatTime(current);
     this.el.timeTotal.textContent = formatTime(duration);
   }

@@ -19,6 +19,7 @@ import {
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
 import {
   computeSeekTime,
+  computeSeekTimeFromRatio,
   normalizePlaybackRate,
   normalizeTheme,
   shouldLoopBack,
@@ -729,4 +730,16 @@ test('recorder.js: WAV 인코딩 헤더·다운믹스·다운샘플·길이 제�
   assert.equal(fallback.trackName, 'legacy.wav');
   assert.equal(fallback.startSec, null);
   assert.equal(fallback.endSec, null);
+});
+
+test('재생 바 비율 이동(computeSeekTimeFromRatio) 경계값 및 끝단 마진 클램핑', () => {
+  assert.equal(computeSeekTimeFromRatio(0, 120), 0);
+  assert.equal(computeSeekTimeFromRatio(0.5, 120), 60);
+  assert.equal(computeSeekTimeFromRatio(1, 120), 119.5);
+  assert.equal(computeSeekTimeFromRatio(-0.2, 120), 0);
+  assert.equal(computeSeekTimeFromRatio(1.4, 120), 119.5);
+  assert.equal(computeSeekTimeFromRatio(0.5, 0), null);
+  assert.equal(computeSeekTimeFromRatio(NaN, 120), null);
+  assert.equal(computeSeekTimeFromRatio(0.5, NaN), null);
+  assert.equal(computeSeekTimeFromRatio(1, 0.3), 0);
 });

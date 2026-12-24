@@ -601,15 +601,33 @@ code {
   gap: var(--space-xxs);
 }
 
-/* Display-only Progress Bar */
+/* Interactive Progress Bar (44px touch target wrapping 8px rail) */
 .display-progress-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-xxs);
+  gap: 2px;
   user-select: none;
 }
 
 .progress-bar {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: var(--radius-xs);
+}
+
+.progress-bar:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.progress-track {
   position: relative;
   width: 100%;
   height: 8px;
@@ -629,6 +647,10 @@ code {
   transition: width 0.2s linear;
 }
 
+.progress-bar.is-scrubbing .progress-fill {
+  transition: none;
+}
+
 .progress-loop-range {
   position: absolute;
   top: 0;
@@ -637,6 +659,27 @@ code {
   pointer-events: none;
   background-color: var(--color-accent-warm);
   opacity: 0.55;
+}
+
+.progress-thumb {
+  position: absolute;
+  left: 0%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-primary);
+  border: 2px solid var(--color-canvas);
+  pointer-events: none;
+  z-index: 3;
+  transition: transform var(--transition-fast);
+}
+
+.progress-bar:hover .progress-thumb,
+.progress-bar:focus-visible .progress-thumb,
+.progress-bar.is-scrubbing .progress-thumb {
+  transform: translate(-50%, -50%) scale(1.2);
 }
 
 .time-row {
