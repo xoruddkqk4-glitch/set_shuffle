@@ -22,7 +22,10 @@
   - **다음 곡**: 횟수 증가 없이 현재 곡을 `queue` 맨 뒤로 이동합니다(1곡 남으면 처음부터 재생).
   - **이전 곡**: `isReplayingPrevious` 플래그를 켜서 직전 곡을 다시 듣기만 합니다. 이전 곡 재생이 끝나 `ended`가 발생해도 완료 처리(`finishTrack`)를 실행하지 않고 즉시 `queue[0]`을 처음부터 재생합니다.
   - **재생 속도 조절**: `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x` 프리셋을 지원하며 음정 유지(`preservesPitch`)가 적용됩니다. 선택한 속도는 기기(IndexedDB)에 저장되어 곡이 바뀌거나 새로고침해도 유지됩니다.
-  - **구간 반복 (`[` / `녹음` / `]`) 및 구간 녹음 목록**: 재생 컨트롤 최상단 3열에 직각 모서리 파스텔 블루 `[` / `]` 버튼과 가운데 `녹음` 버튼(`#btn-loop-record`)을 배치했습니다. 반복 구간이 활성화된 상태에서 `녹음`을 누르면 Web Audio API로 해당 구간만 모노 16-bit WAV(최대 24kHz, 3분 제한)로 추출해 Google Drive의 `setshuffle_recordings` 하위 폴더에 저장합니다. 플레이어 하단 **구간 녹음** 패널에서 항목을 터치해 바로 재생/정지할 수 있으며, `삭제` → `확인`(3초 자동 복귀) 2단계 터치로 휴지통 이동이 가능합니다. 시작 지점 없이 `]`를 누르면 0.5초 이상일 때 `0:00 ~ 현재 시간`을 반복하며, 구간 반복 중 `ended`가 발생해도 곡 완료로 집계하지 않고 시작 지점으로 되감습니다(곡 변경·재시작·정지 시 자동 해제).
+  - **구간 반복 (`[` / `녹음` / `]`) 및 구간 녹음 목록·별표 폴더**: 재생 컨트롤 최상단 3열에 직각 모서리 파스텔 블루 `[` / `]` 버튼과 가운데 `녹음` 버튼(`#btn-loop-record`)을 배치했습니다. 반복 구간이 활성화된 상태에서 `녹음`을 누르면 Web Audio API로 해당 구간만 모노 16-bit WAV(최대 24kHz, 3분 제한)로 추출해 Google Drive의 `setshuffle_recordings` 하위 폴더에 저장합니다.
+    - **기본 반복 & 페이드 인/아웃 제거**: 저장된 구간 음성을 터치하면 **반복 재생(`loop`)을 기본값**으로 동작하며, `1.0x` 배속에서는 Web Audio API `AudioBufferSourceNode` + 고정 볼륨 `GainNode`(웜 스타트 `10ms` / 콜드 스타트 `60~180ms` 싱크 웨이크업 리드인)를 사용해 페이드 인/아웃 없이 앞·뒤 문장을 선명하게 재생합니다. `1.0x`가 아닌 배속에서는 음높이 유지(`preservesPitch`)를 위해 `<audio loop>`로 자동 전환합니다.
+    - **별표 폴더 (`setshuffle_starred_recordings`) & 라운드 랜덤 재생**: 각 녹음 항목의 별표(☆/★) 버튼으로 Google Drive의 `setshuffle_recordings` ↔ `setshuffle_starred_recordings` 폴더 사이를 이동할 수 있습니다. 메인 `구간 녹음` 목록에는 일반 녹음만 표시되며, 상단 **`별표 폴더`** 버튼으로 여는 전용 바텀 시트(`#modal-starred-folder`)에서 문장 터치 시 **단일 문장 무한 반복**, 상단 **`랜덤 재생 (ROUND N)`** 버튼으로 **모든 별표 문장이 1회씩 끝까지 재생된 뒤 다음 라운드를 새로 셔플**하는 라운드 랜덤 재생(백그라운드 프리디코딩, `이전`/`다음`/`초기화`, IndexedDB `starredState:<folderId>` 저장)을 지원합니다.
+    - `삭제` → `확인`(3초 자동 복귀) 2단계 터치로 휴지통 이동이 가능하며, 구간 녹음 저장 성공 시 구간 반복(`[`, `]`)을 자동 해제합니다. 시작 지점 없이 `]`를 누르면 0.5초 이상일 때 `0:00 ~ 현재 시간`을 반복하며, 구간 반복 중 `ended`가 발생해도 곡 완료로 집계하지 않고 시작 지점으로 되감습니다(곡 변경·재시작·정지 시 자동 해제).
   - 최초 재생은 반드시 사용자가 재생 버튼을 눌러 시작합니다.
 - **폴더 동기화 & `play_history.json` 보호**
   - 선택한 폴더 바로 아래의 MP3만 대상이며 하위 폴더는 제외합니다.
@@ -179,6 +182,8 @@ node --test tests/state.test.js tests/sync.test.js
 - `setshuffle_recordings` 폴더 식별/MP3 제외, Drive `keepalive` PATCH 및 녹음 폴더·업로드·목록·휴지통 API 호출
 - `js/recorder.js` WAV 인코딩(RIFF/WAVE 헤더·모노 다운믹스·다운샘플·3분 제한) 및 메타데이터 직렬화/파싱 왕복 검증
 - 재생 바 비율 이동(`computeSeekTimeFromRatio`) 경계값 및 끝단 0.5초 마진 클램핑
+- `setshuffle_starred_recordings` 폴더 식별/MP3 제외, `ensureStarredRecordingsFolder`, `moveFileToFolder` (명시적/자동 부모 조회)
+- `mergeRecordingLists`, `filterRecordings` (`all`/`regular`/`starred`), `syncStarredRoundState` (초기 라운드/진행 중 추가/라운드 전환/제거), `computeClipStartDelay` (웜/콜드 지연)
 
 ---
 
@@ -239,3 +244,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 18:35] 업데이트 이력 (Commit ID: 2304fc1)
 - **수정 내용**: 재생 가로 그래프(`#progress-bar`) 클릭·모바일 터치·드래그 탐색(Seek) 구현(`index.html`, `styles.css`, `js/player.js`, `tests/sync.test.js`, `.plans/2026-12-24_1829_progress_bar_seek_plan.md`) — 8px 레일 + 44px 터치 영역(`touch-action: none`), `#progress-thumb` 핸들 및 `.is-scrubbing` 실시간 프리뷰, `computeSeekTimeFromRatio` 우측 끝 0.5초 마진 클램핑(`ended` 오집계 방지), `role="slider"`·키보드(`ArrowLeft`/`ArrowRight`/`Home`/`End`) 지원, 구간 반복 바깥 터치 시 자동 해제 및 안쪽 터치 시 구간 유지
 - **검증 결과**: `node --check js/player.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 31/31 통과
+
+## [2026-12-24 23:09] 업데이트 이력 (Commit ID: f19426d)
+- **수정 내용**: 저장된 구간 음성 기본 반복 재생·페이드 인/아웃 제거·별표 전용 폴더 및 라운드 랜덤 재생 구현(`index.html`, `styles.css`, `js/recorder.js`, `js/drive.js`, `js/player.js`, `js/app.js`, `tests/sync.test.js`) — Web Audio API `AudioBufferSourceNode` + 고정 볼륨 `GainNode`(`1.0x` 무페이드 루프, 웜 스타트 `10ms`/콜드 스타트 `60~180ms` 리드인, 배속 변경 시 `<audio loop>` 음정 유지 폴백), Google Drive `setshuffle_starred_recordings` 별도 폴더 생성/이동(`moveFileToFolder`), 전용 `별표 폴더` 바텀 시트(`#modal-starred-folder`), 별표 문장 단위 무한 반복 + `ROUND N` Fisher-Yates 랜덤 재생(`syncStarredRoundState`, 프리디코딩, `이전`/`다음`/`초기화`, IndexedDB `starredState:<folderId>` 저장)
+- **검증 결과**: `node --check` 4개 JS 모듈(`recorder.js`, `drive.js`, `player.js`, `app.js`) 통과, `node --test tests/state.test.js tests/sync.test.js` 36/36 통과
