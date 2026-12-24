@@ -1311,7 +1311,6 @@ code {
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.recording-star-btn:hover:not(:disabled),
 .recording-star-btn.is-starred {
   background-color: var(--color-star-bg);
   border-color: var(--color-star-border);
@@ -1348,9 +1347,17 @@ code {
   cursor: wait;
 }
 
-.recording-delete-btn:hover:not(:disabled) {
-  border-color: var(--color-accent-warm);
-  color: var(--color-danger-text);
+@media (hover: hover) and (pointer: fine) {
+  .recording-star-btn:not(.is-starred):hover:not(:disabled) {
+    background-color: var(--color-surface);
+    border-color: var(--color-muted);
+    color: var(--color-body);
+  }
+
+  .recording-delete-btn:hover:not(:disabled) {
+    border-color: var(--color-accent-warm);
+    color: var(--color-danger-text);
+  }
 }
 
 .recording-delete-btn.is-confirming {
