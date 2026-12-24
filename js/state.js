@@ -36,7 +36,7 @@ export function cloneState(state) {
       };
     }
   }
-  return {
+  const cloned = {
     version: state.version,
     revision: state.revision,
     folder_id: state.folder_id,
@@ -45,6 +45,23 @@ export function cloneState(state) {
     queue: Array.isArray(state.queue) ? [...state.queue] : [],
     tracks,
   };
+  const pos = state?.playback_position;
+  if (
+    pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    typeof pos.track_id === 'string' &&
+    pos.track_id &&
+    typeof pos.seconds === 'number' &&
+    Number.isFinite(pos.seconds) &&
+    pos.seconds >= 0
+  ) {
+    cloned.playback_position = {
+      track_id: pos.track_id,
+      seconds: pos.seconds,
+    };
+  }
+  return cloned;
 }
 
 /**
@@ -172,7 +189,97 @@ export function validateHistoryData(data, expectedFolderId = null) {
     queueIdSet.add(id);
   }
 
+  if (data.playback_position !== undefined && data.playback_position !== null) {
+    const pos = data.playback_position;
+    if (typeof pos !== 'object' || Array.isArray(pos)) {
+      return { valid: false, reason: 'playback_position이 객체가 아닙니다.' };
+    }
+    if (typeof pos.track_id !== 'string' || !pos.track_id) {
+      return { valid: false, reason: 'playback_position.track_id가 비어 있거나 문자열이 아닙니다.' };
+    }
+    if (typeof pos.seconds !== 'number' || !Number.isFinite(pos.seconds) || pos.seconds < 0) {
+      return { valid: false, reason: 'playback_position.seconds가 0 이상의 유효한 숫자가 아닙니다.' };
+    }
+  }
+
   return { valid: true };
+}
+
+/**
+ * Returns saved playback seconds for `trackId` if present and matching, else 0.
+ * @param {object | null} state
+ * @param {string | null} trackId
+ * @returns {number}
+ */
+export function getSavedPlaybackPosition(state, trackId) {
+  const pos = state?.playback_position;
+  if (
+    pos &&
+    typeof pos === 'object' &&
+    trackId &&
+    pos.track_id === trackId &&
+    typeof pos.seconds === 'number' &&
+    Number.isFinite(pos.seconds) &&
+    pos.seconds > 0
+  ) {
+    return pos.seconds;
+  }
+  return 0;
+}
+
+/**
+ * Updates `playback_position` for the current head track (`queue[0]`).
+ * Rounds to 0.1s, skips deltas smaller than 0.5s, and clears if `< 0.5s`.
+ * @param {object | null} state
+ * @param {string | null} trackId
+ * @param {number} seconds
+ * @returns {{ state: object | null, changed: boolean }}
+ */
+export function updatePlaybackPosition(state, trackId, seconds) {
+  if (
+    !state ||
+    !trackId ||
+    typeof seconds !== 'number' ||
+    !Number.isFinite(seconds) ||
+    seconds < 0 ||
+    state.queue?.[0] !== trackId
+  ) {
+    return { state, changed: false };
+  }
+
+  const rounded = Math.round(seconds * 10) / 10;
+  if (rounded < 0.5) {
+    if (!state.playback_position) {
+      return { state, changed: false };
+    }
+    const next = cloneState(state);
+    delete next.playback_position;
+    next.revision += 1;
+    return { state: next, changed: true };
+  }
+
+  if (
+    state.playback_position?.track_id === trackId &&
+    Math.abs(state.playback_position.seconds - rounded) < 0.5
+  ) {
+    return { state, changed: false };
+  }
+
+  const next = cloneState(state);
+  next.playback_position = { track_id: trackId, seconds: rounded };
+  next.revision += 1;
+  return { state: next, changed: true };
+}
+
+/**
+ * Compares two normalized history states for exact structural equality.
+ * @param {object | null} a
+ * @param {object | null} b
+ * @returns {boolean}
+ */
+export function areStatesEqual(a, b) {
+  if (!a || !b) return false;
+  return JSON.stringify(cloneState(a)) === JSON.stringify(cloneState(b));
 }
 
 /**
@@ -305,6 +412,11 @@ export function syncFolderTracks(state, mp3Files, rng = Math.random) {
   const nextHead = next.queue.length > 0 ? next.queue[0] : null;
   const currentTrackChanged = prevHead !== nextHead;
 
+  if (next.playback_position && (!nextHead || next.playback_position.track_id !== nextHead)) {
+    delete next.playback_position;
+    dataChanged = true;
+  }
+
   if (dataChanged) {
     next.revision += 1;
     return {
@@ -369,6 +481,7 @@ export function finishTrack(state, endedTrackId, latestMp3Files = null, options 
   }
   next.tracks[endedTrackId].play_count += 1;
   next.queue.shift();
+  delete next.playback_position;
   next.revision += 1;
 
   let setAdvanced = false;
@@ -461,6 +574,7 @@ export function skipTrack(state, options = {}) {
   const next = cloneState(state);
   const skippedTrackId = next.queue.shift();
   next.queue.push(skippedTrackId);
+  delete next.playback_position;
   next.revision += 1;
 
   return {

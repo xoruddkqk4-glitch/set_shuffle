@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  areStatesEqual,
   computeStats,
   createInitialState,
   finishTrack,
+  getSavedPlaybackPosition,
   resetHistory,
   shuffleFisherYates,
   skipTrack,
   syncFolderTracks,
+  updatePlaybackPosition,
   validateHistoryData,
 } from '../js/state.js';
 
@@ -286,4 +289,82 @@ test('Fisher-Yates 셔플은 원본 배열을 변경하지 않음', () => {
   const shuffled = shuffleFisherYates(original, makeDeterministicRng([0.1, 0.2, 0.3]));
   assert.deepEqual(original, ['a', 'b', 'c', 'd']);
   assert.deepEqual([...shuffled].sort(), original);
+});
+
+test('재생 위치(playback_position) 저장·반올림·중복 방지·검증', () => {
+  const files = [
+    { id: 'f1', name: 'a.mp3' },
+    { id: 'f2', name: 'b.mp3' },
+  ];
+  const initial = createInitialState('folder-1', files, () => 0.99);
+  const headId = initial.queue[0];
+  const otherId = initial.queue[1];
+
+  assert.equal(getSavedPlaybackPosition(initial, headId), 0);
+  assert.equal(validateHistoryData(initial, 'folder-1').valid, true);
+
+  // 현재 곡(queue[0])이 아닌 곡은 무시
+  const wrongTrack = updatePlaybackPosition(initial, otherId, 42.3);
+  assert.equal(wrongTrack.changed, false);
+  assert.equal(wrongTrack.state, initial);
+
+  // 0.1초 단위 반올림 저장
+  const saved = updatePlaybackPosition(initial, headId, 42.36);
+  assert.equal(saved.changed, true);
+  assert.deepEqual(saved.state.playback_position, { track_id: headId, seconds: 42.4 });
+  assert.equal(saved.state.revision, initial.revision + 1);
+  assert.equal(getSavedPlaybackPosition(saved.state, headId), 42.4);
+  assert.equal(getSavedPlaybackPosition(saved.state, otherId), 0);
+  assert.equal(validateHistoryData(saved.state, 'folder-1').valid, true);
+
+  // 0.5초 미만 변화는 revision을 올리지 않음
+  const tinyDelta = updatePlaybackPosition(saved.state, headId, 42.7);
+  assert.equal(tinyDelta.changed, false);
+  assert.equal(tinyDelta.state.revision, saved.state.revision);
+
+  // 0.5초 미만으로 되돌아가면 playback_position 삭제
+  const cleared = updatePlaybackPosition(saved.state, headId, 0.2);
+  assert.equal(cleared.changed, true);
+  assert.equal('playback_position' in cleared.state, false);
+  assert.equal(cleared.state.revision, saved.state.revision + 1);
+
+  // 잘못된 playback_position 검증 실패
+  assert.equal(
+    validateHistoryData({ ...initial, playback_position: { track_id: '', seconds: 10 } }).valid,
+    false
+  );
+  assert.equal(
+    validateHistoryData({ ...initial, playback_position: { track_id: headId, seconds: -5 } }).valid,
+    false
+  );
+  assert.equal(
+    validateHistoryData({ ...initial, playback_position: 'invalid' }).valid,
+    false
+  );
+});
+
+test('완료·건너뛰기·현재 곡 삭제·초기화 시 playback_position 제거 및 areStatesEqual 비교', () => {
+  const files = [
+    { id: 'f1', name: 'a.mp3' },
+    { id: 'f2', name: 'b.mp3' },
+  ];
+  const initial = createInitialState('folder-1', files, () => 0.99);
+  const headId = initial.queue[0];
+  const withPos = updatePlaybackPosition(initial, headId, 33.2).state;
+
+  assert.equal(areStatesEqual(withPos, { ...withPos }), true);
+  assert.equal(areStatesEqual(withPos, initial), false);
+  assert.equal(areStatesEqual(withPos, updatePlaybackPosition(withPos, headId, 50).state), false);
+
+  const afterFinish = finishTrack(withPos, headId, files).state;
+  assert.equal('playback_position' in afterFinish, false);
+
+  const afterSkip = skipTrack(withPos).state;
+  assert.equal('playback_position' in afterSkip, false);
+
+  const afterHeadRemoved = syncFolderTracks(withPos, [{ id: 'f2', name: 'b.mp3' }]).state;
+  assert.equal('playback_position' in afterHeadRemoved, false);
+
+  const afterReset = resetHistory(withPos, files).state;
+  assert.equal('playback_position' in afterReset, false);
 });

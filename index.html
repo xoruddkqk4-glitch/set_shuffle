@@ -154,6 +154,19 @@
             </button>
 
             <button
+              id="btn-loop-record"
+              type="button"
+              class="control-btn control-rect control-record"
+              aria-label="반복 구간 녹음 저장"
+              disabled
+            >
+              <svg class="record-dot-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="6" />
+              </svg>
+              <span id="loop-record-label" class="control-label">녹음</span>
+            </button>
+
+            <button
               id="btn-loop-end"
               type="button"
               class="control-btn control-rect control-loop"
@@ -251,6 +264,20 @@
         </div>
       </section>
 
+      <section id="recordings-panel" class="recordings-panel" aria-label="저장된 구간 녹음">
+        <div class="recordings-header">
+          <div class="recordings-title-group">
+            <h2 class="recordings-title">구간 녹음</h2>
+            <span id="recordings-count" class="recordings-count">0</span>
+          </div>
+          <span class="recordings-hint">터치해서 재생</span>
+        </div>
+        <div id="recordings-list" class="recordings-list"></div>
+        <p id="recordings-empty" class="recordings-empty">
+          반복 구간([ ~ ])을 지정한 뒤 녹음을 누르면 여기에 저장됩니다.
+        </p>
+      </section>
+
       <section class="utility-panel">
         <div class="speed-section">
           <div class="speed-header">
@@ -298,6 +325,7 @@
     </main>
 
     <audio id="audio-element" preload="auto"></audio>
+    <audio id="clip-audio-element" preload="auto"></audio>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

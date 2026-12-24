@@ -54,23 +54,36 @@ export class DriveApiError extends Error {
 }
 
 /**
- * Separates direct folder children into MP3 audio entries and history JSON entries.
- * Excludes subfolders and Drive shortcuts.
+ * Separates direct folder children into MP3 audio entries, history JSON entries,
+ * and an optional recordings subfolder ID. Excludes subfolders and Drive shortcuts
+ * from MP3 listings.
  * @param {Array<{ id: string, name: string, mimeType?: string }>} files
  * @param {string} [historyFilename]
+ * @param {string} [recordingsFolderName]
  */
-export function classifyFolderEntries(files, historyFilename = 'play_history.json') {
+export function classifyFolderEntries(
+  files,
+  historyFilename = 'play_history.json',
+  recordingsFolderName = 'setshuffle_recordings'
+) {
   const mp3Files = [];
   const historyFiles = [];
+  let recordingsFolderId = null;
 
   if (!Array.isArray(files)) {
-    return { mp3Files, historyFiles };
+    return { mp3Files, historyFiles, recordingsFolderId };
   }
 
   for (const file of files) {
     if (!file || typeof file.id !== 'string' || typeof file.name !== 'string') continue;
     const mimeType = typeof file.mimeType === 'string' ? file.mimeType : '';
-    if (mimeType === FOLDER_MIME || mimeType === SHORTCUT_MIME) continue;
+    if (mimeType === FOLDER_MIME) {
+      if (file.name === recordingsFolderName && !recordingsFolderId) {
+        recordingsFolderId = file.id;
+      }
+      continue;
+    }
+    if (mimeType === SHORTCUT_MIME) continue;
 
     if (file.name === historyFilename) {
       historyFiles.push({ id: file.id, name: file.name, mimeType });
@@ -85,7 +98,7 @@ export function classifyFolderEntries(files, historyFilename = 'play_history.jso
     }
   }
 
-  return { mp3Files, historyFiles };
+  return { mp3Files, historyFiles, recordingsFolderId };
 }
 
 function escapeDriveQueryValue(value) {
@@ -317,10 +330,12 @@ export class DriveClient {
     getAccessToken,
     fetchFn = globalThis.fetch.bind(globalThis),
     historyFilename = 'play_history.json',
+    recordingsFolderName = 'setshuffle_recordings',
   }) {
     this.getAccessToken = getAccessToken;
     this.fetchFn = fetchFn;
     this.historyFilename = historyFilename;
+    this.recordingsFolderName = recordingsFolderName;
   }
 
   _requireToken() {
@@ -410,7 +425,7 @@ export class DriveClient {
       pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
     } while (pageToken);
 
-    return classifyFolderEntries(allFiles, this.historyFilename);
+    return classifyFolderEntries(allFiles, this.historyFilename, this.recordingsFolderName);
   }
 
   /**
@@ -478,23 +493,189 @@ export class DriveClient {
   /**
    * Updates an existing app-owned `play_history.json` content via `uploadType=media`.
    * Throws `DriveFilePermissionError` on HTTP 403/404.
+   * When `keepalive` is true and the serialized body fits under 60 KiB, sends with `fetch(..., { keepalive: true })`.
    * @param {string} fileId
    * @param {object} state
+   * @param {{ keepalive?: boolean }} [options]
    */
-  async updateHistoryFile(fileId, state) {
+  async updateHistoryFile(fileId, state, { keepalive = false } = {}) {
     const url = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id&supportsAllDrives=true`;
+    const body = JSON.stringify(state, null, 2);
+    const fetchOptions = {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body,
+    };
+    if (keepalive) {
+      const byteLength = new TextEncoder().encode(body).length;
+      if (byteLength <= 60_000) {
+        fetchOptions.keepalive = true;
+      }
+    }
     const response = await this._fetchWithHandling(
       url,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json; charset=UTF-8',
-        },
-        body: JSON.stringify(state, null, 2),
-      },
+      fetchOptions,
       { permissionAsDriveFileError: true }
     );
 
+    return response.json();
+  }
+
+  /**
+   * Finds an existing recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string | null>}
+   */
+  async findRecordingsFolder(parentFolderId) {
+    const escapedParent = escapeDriveQueryValue(parentFolderId);
+    const escapedName = escapeDriveQueryValue(this.recordingsFolderName);
+    const query = `'${escapedParent}' in parents and name = '${escapedName}' and mimeType = '${FOLDER_MIME}' and trashed = false`;
+    const params = new URLSearchParams({
+      q: query,
+      pageSize: '10',
+      fields: 'files(id,name)',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    const url = `https://www.googleapis.com/drive/v3/files?${params.toString()}`;
+    const response = await this._fetchWithHandling(url, { method: 'GET' });
+    const data = await response.json();
+    return data?.files?.[0]?.id || null;
+  }
+
+  /**
+   * Creates the recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string>}
+   */
+  async createRecordingsFolder(parentFolderId) {
+    const url = 'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true';
+    const response = await this._fetchWithHandling(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({
+        name: this.recordingsFolderName,
+        mimeType: FOLDER_MIME,
+        parents: [parentFolderId],
+      }),
+    });
+    const created = await response.json();
+    return created.id;
+  }
+
+  /**
+   * Ensures the recordings subfolder exists and returns its Drive file ID.
+   * @param {string} parentFolderId
+   * @param {string | null} [cachedId]
+   * @returns {Promise<string>}
+   */
+  async ensureRecordingsFolder(parentFolderId, cachedId = null) {
+    if (cachedId) return cachedId;
+    const found = await this.findRecordingsFolder(parentFolderId);
+    if (found) return found;
+    return this.createRecordingsFolder(parentFolderId);
+  }
+
+  /**
+   * Lists all non-trashed audio clip files inside `recordingsFolderId`.
+   * @param {string | null} recordingsFolderId
+   * @returns {Promise<Array<object>>}
+   */
+  async listRecordings(recordingsFolderId) {
+    if (!recordingsFolderId) return [];
+    const escapedId = escapeDriveQueryValue(recordingsFolderId);
+    const query = `'${escapedId}' in parents and trashed = false`;
+    const allFiles = [];
+    let pageToken = '';
+
+    do {
+      const params = new URLSearchParams({
+        q: query,
+        orderBy: 'createdTime desc',
+        pageSize: '200',
+        fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,description)',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true',
+      });
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
+
+      const url = `https://www.googleapis.com/drive/v3/files?${params.toString()}`;
+      const response = await this._fetchWithHandling(url, { method: 'GET' });
+      const data = await response.json();
+      if (!data || !Array.isArray(data.files)) {
+        throw new RetryableDriveError('녹음 목록 응답 형식이 올바르지 않습니다.', response.status);
+      }
+      allFiles.push(...data.files);
+      pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
+    } while (pageToken);
+
+    return allFiles.filter((file) => {
+      if (!file || typeof file.id !== 'string' || typeof file.name !== 'string') return false;
+      const mimeType = typeof file.mimeType === 'string' ? file.mimeType : '';
+      if (mimeType === FOLDER_MIME || mimeType === SHORTCUT_MIME) return false;
+      const lower = file.name.toLowerCase();
+      return (
+        mimeType.startsWith('audio/') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.webm')
+      );
+    });
+  }
+
+  /**
+   * Uploads an extracted audio clip Blob to `recordingsFolderId` via binary multipart upload.
+   * @param {string} recordingsFolderId
+   * @param {{ filename: string, blob: Blob, description?: string }} clip
+   */
+  async uploadRecordingClip(recordingsFolderId, { filename, blob, description = '' }) {
+    const boundary = `setshuffle_clip_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const mimeType = blob?.type || 'audio/wav';
+    const metadata = {
+      name: filename,
+      mimeType,
+      parents: [recordingsFolderId],
+      description,
+    };
+    const metaPart =
+      `--${boundary}\r\n` +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`;
+    const endPart = `\r\n--${boundary}--`;
+    const body = new Blob([metaPart, blob, endPart]);
+    const url =
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,size,createdTime,description&supportsAllDrives=true';
+
+    const response = await this._fetchWithHandling(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    });
+    return response.json();
+  }
+
+  /**
+   * Moves a Drive file to the trash (`trashed: true`) so it can be recovered if needed.
+   * @param {string} fileId
+   */
+  async trashFile(fileId) {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,trashed&supportsAllDrives=true`;
+    const response = await this._fetchWithHandling(url, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: JSON.stringify({ trashed: true }),
+    });
     return response.json();
   }
 

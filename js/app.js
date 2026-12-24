@@ -8,14 +8,27 @@ import {
   TokenExpiredError,
 } from './drive.js';
 import {
+  areStatesEqual,
   createInitialState,
   finishTrack,
+  getSavedPlaybackPosition,
   resetHistory,
   skipTrack,
   syncFolderTracks,
+  updatePlaybackPosition,
 } from './state.js';
+import {
+  buildRecordingFilename,
+  buildRecordingMetadata,
+  extractAudioClipBlob,
+  parseRecordingMetadata,
+  RECORDINGS_FOLDER_NAME,
+} from './recorder.js';
 import { buildConflictBackup, IndexedDbStore, SyncCoordinator } from './storage.js';
 import { PlayerUIController, TrackPrefetcher, triggerJsonDownload } from './player.js';
+
+const PAUSE_SAVE_DELAY_MS = 60_000;
+const PENDING_POSITION_STORAGE_KEY = 'setshuffle_pending_position';
 
 const appState = {
   folderId: null,
@@ -26,7 +39,12 @@ const appState = {
   previousTrackId: null,
   isReplayingPrevious: false,
   conflictPayload: null,
+  recordingsFolderId: null,
+  recordings: [],
+  clipUrlCache: new Map(),
 };
+
+let pauseSaveTimer = null;
 
 const authManager = new AuthManager();
 let authInitialized = false;
@@ -34,6 +52,7 @@ let authInitialized = false;
 const driveClient = new DriveClient({
   getAccessToken: () => authManager.getValidToken(),
   historyFilename: CONFIG.HISTORY_FILENAME,
+  recordingsFolderName: RECORDINGS_FOLDER_NAME,
 });
 
 const store = new IndexedDbStore(CONFIG.DB_NAME, CONFIG.DB_VERSION);
@@ -72,11 +91,150 @@ const syncCoordinator = new SyncCoordinator({
   },
 });
 
+function revokeClipUrls() {
+  for (const url of appState.clipUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked URLs.
+    }
+  }
+  appState.clipUrlCache.clear();
+}
+
+function clearPauseSaveTimer() {
+  if (pauseSaveTimer !== null) {
+    clearTimeout(pauseSaveTimer);
+    pauseSaveTimer = null;
+  }
+}
+
+function clearPendingPositionBackup() {
+  try {
+    localStorage.removeItem(PENDING_POSITION_STORAGE_KEY);
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+function recordingsCacheKey(folderId) {
+  return `recordings:${folderId}`;
+}
+
+async function persistRecordingsCache(folderId) {
+  if (!folderId) return;
+  try {
+    await store.setMeta(recordingsCacheKey(folderId), {
+      recordingsFolderId: appState.recordingsFolderId,
+      recordings: appState.recordings,
+    });
+  } catch {
+    // Non-fatal: Drive still holds the authoritative recordings.
+  }
+}
+
+async function refreshRecordingsList() {
+  if (!appState.folderId || !authManager.getValidToken()) return;
+  try {
+    if (!appState.recordingsFolderId) {
+      appState.recordingsFolderId = await driveClient.findRecordingsFolder(appState.folderId);
+    }
+    if (!appState.recordingsFolderId) {
+      appState.recordings = [];
+    } else {
+      const files = await driveClient.listRecordings(appState.recordingsFolderId);
+      appState.recordings = files.map((file) => parseRecordingMetadata(file));
+    }
+    await persistRecordingsCache(appState.folderId);
+    renderCurrentUI();
+  } catch {
+    // Non-fatal: keep cached recordings list visible if Drive listing fails.
+  }
+}
+
+async function savePlaybackPosition({ reason, useKeepalive = false } = {}) {
+  clearPauseSaveTimer();
+  if (!ui || !appState.folderId || !appState.state || appState.isReplayingPrevious) return;
+
+  const info = ui.getCurrentPlaybackInfo();
+  if (!info?.trackId || info.ended || info.trackId !== appState.state.queue?.[0]) return;
+
+  const res = updatePlaybackPosition(appState.state, info.trackId, info.currentTime);
+  if (!res.changed) return;
+
+  appState.state = res.state;
+
+  if (useKeepalive) {
+    try {
+      localStorage.setItem(
+        PENDING_POSITION_STORAGE_KEY,
+        JSON.stringify({
+          folderId: appState.folderId,
+          state: res.state,
+          savedAt: Date.now(),
+        })
+      );
+    } catch {
+      // Ignore storage quota or private browsing restrictions.
+    }
+
+    syncCoordinator
+      .commitLocalState(appState.folderId, res.state, {
+        folderName: appState.folderName,
+      })
+      .catch(() => {});
+
+    if (
+      appState.fileId &&
+      authManager.getValidToken() &&
+      !syncCoordinator.activeConflict &&
+      syncCoordinator.blockedPermissionFolder !== appState.folderId
+    ) {
+      driveClient.updateHistoryFile(appState.fileId, res.state, { keepalive: true }).catch(() => {});
+    }
+    return;
+  }
+
+  clearPendingPositionBackup();
+  await syncCoordinator.commitLocalState(appState.folderId, res.state, {
+    folderName: appState.folderName,
+  });
+  if (reason === 'pause_timeout') {
+    ui.showToast('재생 위치를 Google Drive에 저장했습니다.');
+  }
+}
+
+function handleAudioPlay() {
+  clearPauseSaveTimer();
+  ui?.stopClipPlayback();
+}
+
+function handleAudioPause(info) {
+  clearPauseSaveTimer();
+  if (
+    !appState.folderId ||
+    !appState.state ||
+    appState.isReplayingPrevious ||
+    !info?.trackId ||
+    info.trackId !== appState.state.queue?.[0]
+  ) {
+    return;
+  }
+  pauseSaveTimer = setTimeout(() => {
+    pauseSaveTimer = null;
+    savePlaybackPosition({ reason: 'pause_timeout', useKeepalive: false }).catch(() => {});
+  }, PAUSE_SAVE_DELAY_MS);
+}
+
 function renderCurrentUI() {
   const prevName =
     appState.previousTrackId && appState.state?.tracks?.[appState.previousTrackId]?.name
       ? appState.state.tracks[appState.previousTrackId].name
       : '';
+  const savedPositionSeconds =
+    appState.state && !appState.isReplayingPrevious
+      ? getSavedPlaybackPosition(appState.state, appState.state.queue[0])
+      : 0;
 
   ui.renderState({
     folderName: appState.folderName,
@@ -84,6 +242,12 @@ function renderCurrentUI() {
     isReplayingPrevious: appState.isReplayingPrevious,
     previousTrackName: prevName,
     hasPrevious: Boolean(appState.previousTrackId),
+    hasToken: Boolean(authManager.getValidToken()),
+    savedPositionSeconds,
+  });
+
+  ui.renderRecordings(appState.recordings, {
+    currentTrackId: appState.state?.queue?.[0] || null,
     hasToken: Boolean(authManager.getValidToken()),
   });
 }
@@ -125,7 +289,7 @@ async function ensureAccessToken({ prompt = '' } = {}) {
   return result.accessToken;
 }
 
-async function playTrackById(trackId) {
+async function playTrackById(trackId, { startTime = 0 } = {}) {
   if (!trackId) return;
   const token = authManager.getValidToken();
   if (!token) {
@@ -134,11 +298,12 @@ async function playTrackById(trackId) {
     return;
   }
 
+  ui.stopClipPlayback();
   ui.setLoading(true, '음원을 불러오는 중...');
   try {
     const blobUrl = await prefetcher.acquireTrackUrl(trackId);
     renderCurrentUI();
-    await ui.loadAndPlay(trackId, blobUrl);
+    await ui.loadAndPlay(trackId, blobUrl, startTime);
     prefetchNextTrack();
   } catch (err) {
     if (err?.name === 'AbortError') return;
@@ -172,7 +337,7 @@ async function loadAndSyncFolder(folderId, folderName) {
     return;
   }
 
-  const { mp3Files, historyFiles } = snapshot;
+  const { mp3Files, historyFiles, recordingsFolderId } = snapshot;
 
   // Never overwrite if multiple play_history.json files exist.
   if (historyFiles.length > 1) {
@@ -189,15 +354,35 @@ async function loadAndSyncFolder(folderId, folderName) {
   const localRecord = await store.getFolderRecord(folderId);
 
   if (!isSameFolder) {
+    clearPauseSaveTimer();
     prefetcher.revokeAll();
+    revokeClipUrls();
+    ui.stopClipPlayback();
     ui.stopAndClear();
     appState.previousTrackId = null;
     appState.isReplayingPrevious = false;
+    appState.recordings = [];
   }
 
   appState.folderId = folderId;
   appState.folderName = folderName || localRecord?.folderName || folderId;
   appState.latestMp3Files = mp3Files;
+  appState.recordingsFolderId = recordingsFolderId || null;
+
+  // Load cached recordings immediately so the UI feels instant while Drive sync finishes.
+  if (!isSameFolder) {
+    try {
+      const cached = await store.getMeta(recordingsCacheKey(folderId));
+      if (cached && Array.isArray(cached.recordings)) {
+        appState.recordings = cached.recordings;
+      }
+      if (!appState.recordingsFolderId && cached?.recordingsFolderId) {
+        appState.recordingsFolderId = cached.recordingsFolderId;
+      }
+    } catch {
+      // Ignore cache read error.
+    }
+  }
 
   // Case 1: Remote play_history.json exists (exactly 1 file).
   if (historyFiles.length === 1) {
@@ -236,6 +421,26 @@ async function loadAndSyncFolder(folderId, folderName) {
         localRecord.lastSyncedRevision !== null &&
         remoteState.revision !== localRecord.lastSyncedRevision
       ) {
+        if (areStatesEqual(localRecord.state, remoteState)) {
+          // Keepalive upload from page close already landed on Drive cleanly.
+          clearPendingPositionBackup();
+          await syncCoordinator.saveSyncedRecord({
+            folderId,
+            folderName: appState.folderName,
+            fileId: remoteFileId,
+            state: remoteState,
+          });
+          const syncRes = syncFolderTracks(remoteState, mp3Files);
+          appState.state = syncRes.state;
+          if (syncRes.changed) {
+            await syncCoordinator.commitLocalState(folderId, syncRes.state, {
+              folderName: appState.folderName,
+              fileId: remoteFileId,
+            });
+          }
+          await handlePostSyncPlayback(prevHead, syncRes, isSameFolder);
+          return;
+        }
         appState.state = localRecord.state;
         renderCurrentUI();
         syncCoordinator.setConflict({
@@ -318,12 +523,14 @@ async function handlePostSyncPlayback(prevHead, syncRes, isSameFolder) {
     );
     if (wasPlaying) {
       await playTrackById(newHead);
+      refreshRecordingsList().catch(() => {});
       return;
     }
     ui.stopAndClear();
   }
 
   prefetchNextTrack();
+  refreshRecordingsList().catch(() => {});
 }
 
 async function handleConnect() {
@@ -397,7 +604,10 @@ async function handleRemoveRecentFolder(folderId) {
     const remaining = await store.listFolderRecords();
 
     if (appState.folderId === folderId) {
+      clearPauseSaveTimer();
       prefetcher.revokeAll();
+      revokeClipUrls();
+      ui.stopClipPlayback();
       ui.stopAndClear();
       appState.folderId = null;
       appState.folderName = '';
@@ -406,6 +616,8 @@ async function handleRemoveRecentFolder(folderId) {
       appState.latestMp3Files = null;
       appState.previousTrackId = null;
       appState.isReplayingPrevious = false;
+      appState.recordingsFolderId = null;
+      appState.recordings = [];
 
       const nextFolderId = remaining[0]?.folderId || null;
       await store.setMeta('lastFolderId', nextFolderId);
@@ -445,20 +657,193 @@ async function handleTogglePlayPause(forcePlay) {
     return;
   }
 
+  ui.stopClipPlayback();
+
   // First play MUST be initiated by user button click.
   if (ui.hasLoadedTrack(targetTrackId)) {
     try {
       await ui.resume();
     } catch {
-      await playTrackById(targetTrackId);
+      const startTime = appState.isReplayingPrevious
+        ? 0
+        : getSavedPlaybackPosition(appState.state, targetTrackId);
+      await playTrackById(targetTrackId, { startTime });
     }
     return;
   }
 
-  await playTrackById(targetTrackId);
+  const startTime = appState.isReplayingPrevious
+    ? 0
+    : getSavedPlaybackPosition(appState.state, targetTrackId);
+  await playTrackById(targetTrackId, { startTime });
+}
+
+async function handleRecordLoop({ trackId, start, end }) {
+  if (!appState.folderId || !trackId || start === null || end === null || end <= start) {
+    ui.showToast('먼저 반복 시작([)과 끝(]) 지점을 설정해 주세요.');
+    return;
+  }
+  const token = authManager.getValidToken();
+  if (!token) {
+    ui.setReconnectVisible(true);
+    ui.showToast('Google 연결이 필요합니다. "다시 연결" 후 녹음해 주세요.');
+    return;
+  }
+
+  ui.setRecordingBusy(true);
+  try {
+    let mp3Blob = prefetcher.getTrackBlob(trackId);
+    if (!mp3Blob) {
+      mp3Blob = await driveClient.downloadTrackBlob(trackId);
+    }
+    const { blob: wavBlob, durationSec } = await extractAudioClipBlob(mp3Blob, start, end);
+    const recordingsFolderId = await driveClient.ensureRecordingsFolder(
+      appState.folderId,
+      appState.recordingsFolderId
+    );
+    appState.recordingsFolderId = recordingsFolderId;
+
+    const trackName = appState.state?.tracks?.[trackId]?.name || trackId;
+    const filename = buildRecordingFilename(trackName, start, end);
+    const description = buildRecordingMetadata({
+      trackId,
+      trackName,
+      startSec: start,
+      endSec: end,
+    });
+    const created = await driveClient.uploadRecordingClip(recordingsFolderId, {
+      filename,
+      blob: wavBlob,
+      description,
+    });
+    const clipItem = parseRecordingMetadata({
+      ...created,
+      size: created?.size || wavBlob.size,
+      createdTime: created?.createdTime || new Date().toISOString(),
+      description: created?.description || description,
+    });
+    if (clipItem.durationSec === null) {
+      clipItem.durationSec = Math.round(durationSec * 10) / 10;
+    }
+
+    // Cache local WAV Blob URL immediately so tapping the new item plays instantly.
+    appState.clipUrlCache.set(clipItem.id, URL.createObjectURL(wavBlob));
+    appState.recordings = [
+      clipItem,
+      ...appState.recordings.filter((item) => item.id !== clipItem.id),
+    ];
+    await persistRecordingsCache(appState.folderId);
+    renderCurrentUI();
+    ui.showToast('구간 녹음을 Google Drive에 저장했습니다.');
+  } catch (err) {
+    if (err instanceof TokenExpiredError) {
+      authManager.markExpired();
+      ui.setConnected(false);
+      ui.setReconnectVisible(true);
+      ui.showToast('토큰이 만료되었습니다. "다시 연결" 후 녹음해 주세요.');
+      return;
+    }
+    ui.showToast(err?.message || '구간 녹음 저장에 실패했습니다.', 4500);
+  } finally {
+    ui.setRecordingBusy(false);
+  }
+}
+
+async function handleToggleClipPlay(clip) {
+  if (!clip?.id) return;
+  if (ui.isClipPlaying(clip.id)) {
+    ui.stopClipPlayback();
+    return;
+  }
+
+  if (!ui.isPaused()) {
+    ui.pause();
+  }
+
+  const cachedUrl = appState.clipUrlCache.get(clip.id);
+  if (cachedUrl) {
+    try {
+      await ui.playClipUrl(clip.id, cachedUrl);
+      return;
+    } catch {
+      appState.clipUrlCache.delete(clip.id);
+      try {
+        URL.revokeObjectURL(cachedUrl);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  const token = authManager.getValidToken();
+  if (!token) {
+    ui.setReconnectVisible(true);
+    ui.showToast('녹음을 들으려면 "Google 연결" 또는 "다시 연결"이 필요합니다.');
+    return;
+  }
+
+  ui.setClipLoading(clip.id);
+  try {
+    const blob = await driveClient.downloadTrackBlob(clip.id);
+    const url = URL.createObjectURL(blob);
+    appState.clipUrlCache.set(clip.id, url);
+    await ui.playClipUrl(clip.id, url);
+  } catch (err) {
+    ui.stopClipPlayback();
+    if (err instanceof TokenExpiredError) {
+      authManager.markExpired();
+      ui.setConnected(false);
+      ui.setReconnectVisible(true);
+      ui.showToast('토큰이 만료되었습니다. "다시 연결" 후 재생해 주세요.');
+      return;
+    }
+    ui.showToast(err?.message || '녹음 음성을 불러오지 못했습니다.');
+  }
+}
+
+async function handleDeleteClip(clip) {
+  if (!clip?.id) return;
+  const token = authManager.getValidToken();
+  if (!token) {
+    ui.setReconnectVisible(true);
+    ui.showToast('녹음을 삭제하려면 "Google 연결" 또는 "다시 연결"이 필요합니다.');
+    return;
+  }
+
+  if (ui.isClipPlaying(clip.id) || ui.activeClipId === clip.id) {
+    ui.stopClipPlayback();
+  }
+
+  try {
+    await driveClient.trashFile(clip.id);
+    const cachedUrl = appState.clipUrlCache.get(clip.id);
+    if (cachedUrl) {
+      try {
+        URL.revokeObjectURL(cachedUrl);
+      } catch {
+        // Ignore.
+      }
+      appState.clipUrlCache.delete(clip.id);
+    }
+    appState.recordings = appState.recordings.filter((item) => item.id !== clip.id);
+    await persistRecordingsCache(appState.folderId);
+    renderCurrentUI();
+    ui.showToast('구간 녹음을 삭제했습니다 (Drive 휴지통에서 복구 가능).');
+  } catch (err) {
+    if (err instanceof TokenExpiredError) {
+      authManager.markExpired();
+      ui.setConnected(false);
+      ui.setReconnectVisible(true);
+      ui.showToast('토큰이 만료되었습니다. "다시 연결" 후 삭제해 주세요.');
+      return;
+    }
+    ui.showToast(err?.message || '녹음 삭제에 실패했습니다.');
+  }
 }
 
 async function handleTrackEnded(endedTrackId) {
+  clearPauseSaveTimer();
+  clearPendingPositionBackup();
   if (!appState.state) return;
 
   // CRITICAL: If we were replaying the previous track, DO NOT run finishTrack.
@@ -508,6 +893,8 @@ async function handleNext() {
     return;
   }
 
+  clearPauseSaveTimer();
+  clearPendingPositionBackup();
   const res = skipTrack(appState.state);
   if (res.action === 'restart_current') {
     if (ui.hasLoadedTrack(appState.state.queue[0])) {
@@ -559,6 +946,8 @@ async function handlePrevious() {
 async function handleConfirmReset() {
   if (!appState.state || !appState.folderId) return;
 
+  clearPauseSaveTimer();
+  clearPendingPositionBackup();
   const res = resetHistory(appState.state, appState.latestMp3Files);
   appState.previousTrackId = null;
   appState.isReplayingPrevious = false;
@@ -644,6 +1033,11 @@ async function bootstrap() {
     onRemoveRecentFolder: handleRemoveRecentFolder,
     onRefreshFolder: handleRefreshFolder,
     onTogglePlayPause: handleTogglePlayPause,
+    onAudioPlay: handleAudioPlay,
+    onAudioPause: handleAudioPause,
+    onRecordLoop: handleRecordLoop,
+    onToggleClipPlay: handleToggleClipPlay,
+    onDeleteClip: handleDeleteClip,
     onTrackEnded: handleTrackEnded,
     onNext: handleNext,
     onPrevious: handlePrevious,
@@ -687,13 +1081,55 @@ async function bootstrap() {
     if (lastFolderId) {
       const record = await store.getFolderRecord(lastFolderId);
       if (record?.state) {
+        let restoredState = record.state;
+        let restoredPending = Boolean(record.pendingSync);
+
+        // Apply synchronous pagehide position backup if newer than IndexedDB snapshot.
+        try {
+          const rawBackup = localStorage.getItem(PENDING_POSITION_STORAGE_KEY);
+          if (rawBackup) {
+            const parsed = JSON.parse(rawBackup);
+            if (
+              parsed?.folderId === lastFolderId &&
+              parsed?.state &&
+              Number.isInteger(parsed.state.revision) &&
+              parsed.state.revision > restoredState.revision
+            ) {
+              restoredState = parsed.state;
+              restoredPending = true;
+              await store.saveFolderRecord({
+                ...record,
+                state: restoredState,
+                pendingSync: true,
+                updatedAt: Date.now(),
+              });
+            }
+            localStorage.removeItem(PENDING_POSITION_STORAGE_KEY);
+          }
+        } catch {
+          // Ignore malformed or inaccessible localStorage backup.
+        }
+
         appState.folderId = record.folderId;
         appState.folderName = record.folderName || record.folderId;
         appState.fileId = record.fileId || null;
-        appState.state = record.state;
+        appState.state = restoredState;
+
+        try {
+          const cachedRecs = await store.getMeta(recordingsCacheKey(lastFolderId));
+          if (cachedRecs && Array.isArray(cachedRecs.recordings)) {
+            appState.recordings = cachedRecs.recordings;
+          }
+          if (cachedRecs?.recordingsFolderId) {
+            appState.recordingsFolderId = cachedRecs.recordingsFolderId;
+          }
+        } catch {
+          // Ignore cache read error.
+        }
+
         ui.setSyncStatus(
-          record.pendingSync ? 'pending' : 'idle',
-          record.pendingSync ? '재연결 후 업로드 대기' : '복원됨'
+          restoredPending ? 'pending' : 'idle',
+          restoredPending ? '재연결 후 업로드 대기' : '복원됨'
         );
         ui.setReconnectVisible(true);
       }
@@ -714,8 +1150,22 @@ async function bootstrap() {
     ui.setSyncStatus('offline', '오프라인 (기기에 저장됨)');
   });
 
-  window.addEventListener('beforeunload', () => {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      savePlaybackPosition({ reason: 'hidden', useKeepalive: true }).catch(() => {});
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    savePlaybackPosition({ reason: 'pagehide', useKeepalive: true }).catch(() => {});
     prefetcher.revokeAll();
+    revokeClipUrls();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    savePlaybackPosition({ reason: 'beforeunload', useKeepalive: true }).catch(() => {});
+    prefetcher.revokeAll();
+    revokeClipUrls();
   });
 }
 

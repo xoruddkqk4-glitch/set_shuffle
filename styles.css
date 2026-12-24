@@ -26,6 +26,10 @@
   --color-loop-bg: #EBF4FF;
   --color-loop-bg-hover: #DCEBFF;
   --color-loop-border: #C5DDF8;
+  --color-record: #D93025;
+  --color-record-bg: #FFF1F0;
+  --color-record-bg-hover: #FFE1DF;
+  --color-record-border: #F5C2C0;
 
   /* Apple DesignMD — Spacing Tokens */
   --space-xxs: 8px;
@@ -81,6 +85,10 @@
   --color-loop-bg: #14253B;
   --color-loop-bg-hover: #1B3352;
   --color-loop-border: #284973;
+  --color-record: #FF453A;
+  --color-record-bg: #2C1518;
+  --color-record-bg-hover: #3D1C21;
+  --color-record-border: #6E2B30;
 }
 
 *,
@@ -666,7 +674,10 @@ code {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.controls-row-loop,
+.controls-row-loop {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .controls-row-track {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -779,6 +790,11 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
+.controls-row-loop .control-rect {
+  padding: var(--space-xxs) 6px;
+  gap: 4px;
+}
+
 .control-loop {
   background-color: var(--color-loop-bg);
   border-color: var(--color-loop-border);
@@ -786,6 +802,31 @@ code {
 
 .control-loop:hover:not(:disabled) {
   background-color: var(--color-loop-bg-hover);
+}
+
+.control-record {
+  background-color: var(--color-record-bg);
+  border-color: var(--color-record-border);
+  color: var(--color-record);
+}
+
+.control-record:hover:not(:disabled) {
+  background-color: var(--color-record-bg-hover);
+}
+
+.control-record .record-dot-icon {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
+.control-record.is-recording {
+  background-color: var(--color-record);
+  border-color: var(--color-record);
+  color: #FFFFFF;
+  cursor: wait;
+  opacity: 1;
 }
 
 .control-rect.is-armed {
@@ -838,6 +879,181 @@ code {
   letter-spacing: -0.02em;
   color: var(--color-ink);
   font-variant-numeric: tabular-nums;
+}
+
+/* Saved Loop Recordings */
+.recordings-panel {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recordings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xxs);
+}
+
+.recordings-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recordings-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-body);
+}
+
+.recordings-count {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-accent-text);
+  background-color: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-full);
+  padding: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recordings-hint {
+  font-size: 0.75rem;
+  color: var(--color-muted);
+}
+
+.recordings-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.recording-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 52px;
+  background-color: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  padding: 4px 6px 4px 4px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.recording-item.is-playing {
+  border-color: var(--color-primary);
+  background-color: var(--color-loop-bg);
+}
+
+.recording-item.is-current-track:not(.is-playing) {
+  border-color: var(--color-loop-border);
+}
+
+.recording-play-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  background-color: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxs);
+  padding: 4px var(--space-xxs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.recording-play-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-surface);
+  color: var(--color-body);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.recording-item.is-playing .recording-play-icon {
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.recording-play-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.recording-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recording-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recording-meta {
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recording-delete-btn {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-full);
+  background-color: var(--color-canvas);
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.recording-delete-btn:hover {
+  border-color: var(--color-accent-warm);
+  color: var(--color-danger-text);
+}
+
+.recording-delete-btn.is-confirming {
+  background-color: var(--color-danger-bg);
+  border-color: var(--color-danger-bg);
+  color: var(--color-danger-fg);
+}
+
+.recordings-empty {
+  margin: 0;
+  padding: var(--space-xs) var(--space-xxs);
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  text-align: center;
+  line-height: 1.4;
 }
 
 /* Utility Panel */

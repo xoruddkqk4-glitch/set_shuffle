@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createInitialState, finishTrack } from '../js/state.js';
+import { createInitialState, finishTrack, updatePlaybackPosition } from '../js/state.js';
+import {
+  buildRecordingFilename,
+  buildRecordingMetadata,
+  encodePcmToWav,
+  parseRecordingMetadata,
+} from '../js/recorder.js';
 import {
   classifyFolderEntries,
   DriveClient,
@@ -532,4 +538,195 @@ test('구간 반복 시작([)/끝(]) 상태 전이 및 shouldLoopBack 판정', (
   const fromZero = toggleLoopEnd(empty, 15, 120);
   assert.equal(fromZero.action, 'loop_active');
   assert.deepEqual(fromZero.next, { start: 0, end: 15 });
+});
+
+test('keepalive 업로드로 원격과 동일 상태일 때 SyncCoordinator는 충돌 없이 동기화 처리', async () => {
+  const store = new MemoryStore();
+  const files = [{ id: 'f1', name: 'a.mp3' }];
+  const base = createInitialState('folder-1', files);
+  const withPos = updatePlaybackPosition(base, 'f1', 55.4).state;
+
+  let conflictCalled = false;
+  let updateCalled = false;
+  const coord = new SyncCoordinator({
+    store,
+    driveClient: {
+      async downloadHistoryJson() {
+        // Simulates pagehide keepalive PATCH having already landed on Drive.
+        return withPos;
+      },
+      async updateHistoryFile() {
+        updateCalled = true;
+        return { id: 'hist-1' };
+      },
+    },
+    onConflict: () => {
+      conflictCalled = true;
+    },
+  });
+
+  await coord.saveSyncedRecord({
+    folderId: 'folder-1',
+    folderName: 'Music',
+    fileId: 'hist-1',
+    state: base,
+  });
+
+  await coord.commitLocalState('folder-1', withPos);
+  await delay(15);
+
+  assert.equal(conflictCalled, false);
+  assert.equal(updateCalled, false);
+  assert.equal(coord.status, 'synced');
+  const rec = await store.getFolderRecord('folder-1');
+  assert.equal(rec.pendingSync, false);
+  assert.equal(rec.lastSyncedRevision, withPos.revision);
+});
+
+test('classifyFolderEntries는 setshuffle_recordings 폴더를 식별하되 mp3Files에서 제외', () => {
+  const classified = classifyFolderEntries([
+    { id: 'rec-dir', name: 'setshuffle_recordings', mimeType: 'application/vnd.google-apps.folder' },
+    { id: 'other-dir', name: 'other', mimeType: 'application/vnd.google-apps.folder' },
+    { id: 'm1', name: 'lesson01.mp3', mimeType: 'audio/mpeg' },
+    { id: 'h1', name: 'play_history.json', mimeType: 'application/json' },
+  ]);
+  assert.equal(classified.recordingsFolderId, 'rec-dir');
+  assert.deepEqual(classified.mp3Files, [{ id: 'm1', name: 'lesson01.mp3', mimeType: 'audio/mpeg' }]);
+  assert.equal(classified.historyFiles.length, 1);
+});
+
+test('DriveClient: keepalive PATCH 및 녹음 폴더·업로드·목록·휴지통 API 호출 검증', async () => {
+  const calls = [];
+  const mockFetch = async (url, options = {}) => {
+    calls.push({ url: String(url), method: options.method || 'GET', options });
+    const u = String(url);
+    if (options.method === 'PATCH' && u.includes('uploadType=media')) {
+      return new Response(JSON.stringify({ id: 'hist-1' }), { status: 200 });
+    }
+    if (options.method === 'GET' && u.includes('setshuffle_recordings')) {
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    if (options.method === 'POST' && !u.includes('uploadType=multipart')) {
+      return new Response(JSON.stringify({ id: 'new-rec-dir', name: 'setshuffle_recordings' }), {
+        status: 200,
+      });
+    }
+    if (options.method === 'POST' && u.includes('uploadType=multipart')) {
+      return new Response(
+        JSON.stringify({ id: 'clip-1', name: 'clip.wav', mimeType: 'audio/wav', size: '128' }),
+        { status: 200 }
+      );
+    }
+    if (options.method === 'GET' && u.includes('rec-dir')) {
+      return new Response(
+        JSON.stringify({
+          files: [
+            { id: 'clip-1', name: 'a.wav', mimeType: 'audio/wav', size: '100' },
+            { id: 'note-1', name: 'notes.txt', mimeType: 'text/plain', size: '10' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (options.method === 'PATCH' && u.includes('fields=id,trashed')) {
+      return new Response(JSON.stringify({ id: 'clip-1', trashed: true }), { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  };
+
+  const client = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: mockFetch,
+  });
+
+  await client.updateHistoryFile('hist-1', { version: 1, revision: 1 }, { keepalive: true });
+  assert.equal(calls[0].options.keepalive, true);
+
+  const folderId = await client.ensureRecordingsFolder('parent-1');
+  assert.equal(folderId, 'new-rec-dir');
+
+  const uploaded = await client.uploadRecordingClip('new-rec-dir', {
+    filename: 'clip.wav',
+    blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' }),
+    description: '{"v":1}',
+  });
+  assert.equal(uploaded.id, 'clip-1');
+
+  const listed = await client.listRecordings('rec-dir');
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, 'clip-1');
+
+  const trashed = await client.trashFile('clip-1');
+  assert.equal(trashed.trashed, true);
+});
+
+test('recorder.js: WAV 인코딩 헤더·다운믹스·다운샘플·길이 제한 및 메타데이터 왕복 검증', () => {
+  // 48kHz stereo 2-second sine-like signal -> slice [0.5, 1.5] -> 24kHz mono 1-second WAV
+  const srcRate = 48000;
+  const total = srcRate * 2;
+  const ch0 = new Float32Array(total);
+  const ch1 = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    ch0[i] = 0.5;
+    ch1[i] = -0.5;
+  }
+
+  const encoded = encodePcmToWav([ch0, ch1], srcRate, 0.5, 1.5);
+  assert.equal(encoded.sampleRate, 24000);
+  assert.equal(Math.round(encoded.durationSec * 100) / 100, 1);
+  assert.equal(encoded.wavBytes.byteLength, 44 + 24000 * 2);
+
+  const view = new DataView(encoded.wavBytes.buffer);
+  const ascii = (offset, len) =>
+    String.fromCharCode(...encoded.wavBytes.slice(offset, offset + len));
+  assert.equal(ascii(0, 4), 'RIFF');
+  assert.equal(ascii(8, 4), 'WAVE');
+  assert.equal(ascii(12, 4), 'fmt ');
+  assert.equal(view.getUint16(22, true), 1); // mono
+  assert.equal(view.getUint32(24, true), 24000);
+  assert.equal(ascii(36, 4), 'data');
+  assert.equal(view.getUint32(40, true), 24000 * 2);
+  // Stereo (+0.5, -0.5) mixed to mono should be 0.
+  assert.equal(view.getInt16(44, true), 0);
+
+  // 3분(180초) 초과 거부
+  assert.throws(() => encodePcmToWav([new Float32Array(100)], 100, 0, 181));
+
+  // 파일명 정제 및 메타데이터 직렬화/파싱
+  const filename = buildRecordingFilename(
+    '영어 회화: Unit 1/2?.mp3',
+    72.4,
+    85.9,
+    new Date(2026, 11, 24, 18, 5, 9)
+  );
+  assert.equal(filename, '영어_회화_Unit_1_2_01m12s-01m25s_20261224_180509.wav');
+
+  const desc = buildRecordingMetadata({
+    trackId: 't-1',
+    trackName: 'lesson1.mp3',
+    startSec: 12.34,
+    endSec: 25.67,
+  });
+  const parsed = parseRecordingMetadata({
+    id: 'clip-1',
+    name: filename,
+    size: '48044',
+    createdTime: '2026-12-24T09:05:09.000Z',
+    description: desc,
+  });
+  assert.equal(parsed.trackId, 't-1');
+  assert.equal(parsed.trackName, 'lesson1.mp3');
+  assert.equal(parsed.startSec, 12.3);
+  assert.equal(parsed.endSec, 25.7);
+  assert.equal(parsed.durationSec, 13.4);
+
+  // 손상된 description fallback
+  const fallback = parseRecordingMetadata({
+    id: 'clip-2',
+    name: 'legacy.wav',
+    description: '{bad json',
+  });
+  assert.equal(fallback.trackName, 'legacy.wav');
+  assert.equal(fallback.startSec, null);
+  assert.equal(fallback.endSec, null);
 });

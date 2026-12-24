@@ -1,4 +1,4 @@
-import { cloneState } from './state.js';
+import { areStatesEqual, cloneState } from './state.js';
 import {
   DriveFilePermissionError,
   HistoryCorruptedError,
@@ -353,17 +353,21 @@ export class SyncCoordinator {
             record.lastSyncedRevision !== null &&
             remoteState.revision !== record.lastSyncedRevision
           ) {
-            this.activeConflict = {
-              folderId,
-              fileId: activeFileId,
-              localState: stateToUpload,
-              remoteState,
-            };
-            this._setStatus('conflict', '다른 기기 변경과 충돌');
-            this.onConflict(this.activeConflict);
-            return;
+            if (!areStatesEqual(stateToUpload, remoteState)) {
+              this.activeConflict = {
+                folderId,
+                fileId: activeFileId,
+                localState: stateToUpload,
+                remoteState,
+              };
+              this._setStatus('conflict', '다른 기기 변경과 충돌');
+              this.onConflict(this.activeConflict);
+              return;
+            }
+            // Identical state already reached Drive (e.g., via pagehide keepalive PATCH); skip redundant upload.
+          } else {
+            await this.driveClient.updateHistoryFile(activeFileId, stateToUpload);
           }
-          await this.driveClient.updateHistoryFile(activeFileId, stateToUpload);
         } else {
           const created = await this.driveClient.createHistoryFile(folderId, stateToUpload);
           activeFileId = created?.id || null;
