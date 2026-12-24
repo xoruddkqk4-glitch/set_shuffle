@@ -6,7 +6,10 @@ import {
   buildRecordingFilename,
   buildRecordingMetadata,
   encodePcmToWav,
+  filterRecordings,
+  mergeRecordingLists,
   parseRecordingMetadata,
+  syncStarredRoundState,
 } from '../js/recorder.js';
 import {
   classifyFolderEntries,
@@ -18,9 +21,11 @@ import {
 } from '../js/drive.js';
 import { buildConflictBackup, MemoryStore, SyncCoordinator } from '../js/storage.js';
 import {
+  computeClipStartDelay,
   computeSeekTime,
   computeSeekTimeFromRatio,
   normalizePlaybackRate,
+  normalizeRecordingsFilter,
   normalizeTheme,
   shouldLoopBack,
   toggleLoopEnd,
@@ -742,4 +747,229 @@ test('재생 바 비율 이동(computeSeekTimeFromRatio) 경계값 및 끝단 �
   assert.equal(computeSeekTimeFromRatio(NaN, 120), null);
   assert.equal(computeSeekTimeFromRatio(0.5, NaN), null);
   assert.equal(computeSeekTimeFromRatio(1, 0.3), 0);
+});
+
+test('classifyFolderEntries는 일반/별표 녹음 폴더를 모두 식별하고 mp3Files에서 제외', () => {
+  const classified = classifyFolderEntries([
+    { id: 'rec-dir', name: 'setshuffle_recordings', mimeType: 'application/vnd.google-apps.folder' },
+    {
+      id: 'star-dir',
+      name: 'setshuffle_starred_recordings',
+      mimeType: 'application/vnd.google-apps.folder',
+    },
+    { id: 'other-dir', name: 'other', mimeType: 'application/vnd.google-apps.folder' },
+    { id: 'm1', name: 'lesson01.mp3', mimeType: 'audio/mpeg' },
+    { id: 'h1', name: 'play_history.json', mimeType: 'application/json' },
+  ]);
+  assert.equal(classified.recordingsFolderId, 'rec-dir');
+  assert.equal(classified.starredRecordingsFolderId, 'star-dir');
+  assert.deepEqual(classified.mp3Files, [{ id: 'm1', name: 'lesson01.mp3', mimeType: 'audio/mpeg' }]);
+  assert.equal(classified.historyFiles.length, 1);
+});
+
+test('mergeRecordingLists & filterRecordings: 별표 우선 중복 제거, 최신순 정렬, 필터링', () => {
+  const regularFiles = [
+    {
+      id: 'clip-old',
+      name: 'old.wav',
+      createdTime: '2026-12-20T09:00:00.000Z',
+      parents: ['reg-dir'],
+    },
+    {
+      id: 'clip-dup',
+      name: 'dup.wav',
+      createdTime: '2026-12-22T09:00:00.000Z',
+    },
+  ];
+  const starredFiles = [
+    {
+      id: 'clip-dup',
+      name: 'dup.wav',
+      createdTime: '2026-12-22T09:00:00.000Z',
+    },
+    {
+      id: 'clip-new',
+      name: 'new.wav',
+      createdTime: '2026-12-24T09:00:00.000Z',
+    },
+    {
+      id: 'clip-nodate',
+      name: 'nodate.wav',
+    },
+  ];
+
+  const merged = mergeRecordingLists(regularFiles, starredFiles, {
+    regularFolderId: 'reg-dir',
+    starredFolderId: 'star-dir',
+  });
+  assert.deepEqual(
+    merged.map((item) => item.id),
+    ['clip-new', 'clip-dup', 'clip-old', 'clip-nodate']
+  );
+
+  const dup = merged.find((item) => item.id === 'clip-dup');
+  assert.equal(dup.starred, true);
+  assert.equal(dup.folderId, 'star-dir');
+
+  const old = merged.find((item) => item.id === 'clip-old');
+  assert.equal(old.starred, false);
+  assert.equal(old.folderId, 'reg-dir');
+
+  assert.equal(filterRecordings(merged, 'all').length, 4);
+  assert.deepEqual(
+    filterRecordings(merged, 'regular').map((item) => item.id),
+    ['clip-old']
+  );
+  assert.deepEqual(
+    filterRecordings(merged, 'starred').map((item) => item.id),
+    ['clip-new', 'clip-dup', 'clip-nodate']
+  );
+  assert.deepEqual(filterRecordings(null, 'starred'), []);
+});
+
+test('DriveClient: ensureStarredRecordingsFolder 및 moveFileToFolder(명시적/자동 부모 조회)', async () => {
+  const calls = [];
+  const mockFetch = async (url, options = {}) => {
+    const u = String(url);
+    calls.push({ url: u, method: options.method || 'GET', body: options.body });
+
+    if (options.method === 'GET' && u.includes('setshuffle_starred_recordings')) {
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    if (options.method === 'POST' && !u.includes('uploadType=multipart')) {
+      return new Response(
+        JSON.stringify({ id: 'new-star-dir', name: 'setshuffle_starred_recordings' }),
+        { status: 200 }
+      );
+    }
+    if (options.method === 'GET' && u.includes('/files/clip-2?fields=parents')) {
+      return new Response(JSON.stringify({ parents: ['auto-old-dir', 'new-star-dir'] }), {
+        status: 200,
+      });
+    }
+    if (options.method === 'PATCH' && u.includes('addParents=')) {
+      return new Response(JSON.stringify({ id: 'moved', parents: ['new-star-dir'] }), {
+        status: 200,
+      });
+    }
+    return new Response('{}', { status: 200 });
+  };
+
+  const client = new DriveClient({
+    getAccessToken: () => 'fake-token',
+    fetchFn: mockFetch,
+  });
+
+  const starDirId = await client.ensureStarredRecordingsFolder('parent-1');
+  assert.equal(starDirId, 'new-star-dir');
+
+  // Explicit removeParentId skips GET metadata lookup.
+  await client.moveFileToFolder('clip-1', {
+    addParentId: 'new-star-dir',
+    removeParentId: 'reg-dir',
+  });
+  const explicitPatch = calls.find((c) => c.method === 'PATCH' && c.url.includes('/clip-1?'));
+  assert.ok(explicitPatch);
+  assert.match(explicitPatch.url, /addParents=new-star-dir/);
+  assert.match(explicitPatch.url, /removeParents=reg-dir/);
+
+  // Missing removeParentId triggers GET fields=parents and removes non-destination parents.
+  await client.moveFileToFolder('clip-2', { addParentId: 'new-star-dir' });
+  const metaGet = calls.find((c) => c.method === 'GET' && c.url.includes('/clip-2?fields=parents'));
+  const autoPatch = calls.find((c) => c.method === 'PATCH' && c.url.includes('/clip-2?'));
+  assert.ok(metaGet);
+  assert.ok(autoPatch);
+  assert.match(autoPatch.url, /addParents=new-star-dir/);
+  assert.match(autoPatch.url, /removeParents=auto-old-dir/);
+  assert.doesNotMatch(autoPatch.url, /removeParents=[^&]*new-star-dir/);
+});
+
+test('normalizeRecordingsFilter 및 computeClipStartDelay 경계값 검증', () => {
+  assert.equal(normalizeRecordingsFilter('starred'), 'starred');
+  assert.equal(normalizeRecordingsFilter('regular'), 'regular');
+  assert.equal(normalizeRecordingsFilter('all'), 'all');
+  assert.equal(normalizeRecordingsFilter('unknown'), 'all');
+  assert.equal(normalizeRecordingsFilter(undefined), 'all');
+
+  assert.equal(computeClipStartDelay(undefined), 0.06);
+  assert.equal(computeClipStartDelay(0), 0.06);
+  assert.equal(computeClipStartDelay(-0.5), 0.06);
+  assert.equal(computeClipStartDelay(NaN), 0.06);
+  assert.equal(computeClipStartDelay(0.03), 0.06);
+  assert.equal(computeClipStartDelay(0.12), 0.12);
+  assert.equal(computeClipStartDelay(0.6), 0.18);
+
+  // Warm AudioContext uses tight 10ms offset.
+  assert.equal(computeClipStartDelay(0.25, { coldStart: false }), 0.01);
+  assert.equal(computeClipStartDelay(0, { coldStart: false }), 0.01);
+});
+
+test('syncStarredRoundState: 초기 라운드 반영, 진행 중 추가 지연, 라운드 완료 전환 및 제거 처리', () => {
+  const rng = () => 0.99;
+  const clipA = { id: 'c1', trackName: 'A.mp3', starred: true };
+  const clipB = { id: 'c2', trackName: 'B.mp3', starred: true };
+  const clipC = { id: 'c3', trackName: 'C.mp3', starred: true };
+
+  // 1. 초기 라운드 생성
+  const initRes = syncStarredRoundState(null, [clipA, clipB], { folderId: 'star-dir', rng });
+  assert.equal(initRes.changed, true);
+  assert.equal(initRes.state.set_number, 1);
+  assert.deepEqual(initRes.state.queue, ['c1', 'c2']);
+
+  // 2. 완료 전(fresh ROUND 1)에는 새 별표 문장도 즉시 ROUND 1에 포함
+  const freshAdd = syncStarredRoundState(initRes.state, [clipA, clipB, clipC], {
+    folderId: 'star-dir',
+    rng,
+  });
+  assert.equal(freshAdd.changed, true);
+  assert.equal(freshAdd.state.set_number, 1);
+  assert.deepEqual(freshAdd.state.queue, ['c1', 'c2', 'c3']);
+
+  // 동일 목록이면 변경 없음
+  const unchanged = syncStarredRoundState(freshAdd.state, [clipA, clipB, clipC], {
+    folderId: 'star-dir',
+    rng,
+  });
+  assert.equal(unchanged.changed, false);
+
+  // 3. 라운드 진행 중(c1 완료 후)에는 새 별표 문장을 다음 라운드(ROUND 2)로 보류
+  const clipD = { id: 'c4', trackName: 'D.mp3', starred: true };
+  let state = finishTrack(freshAdd.state, 'c1', [
+    { id: 'c1', name: 'A.mp3' },
+    { id: 'c2', name: 'B.mp3' },
+    { id: 'c3', name: 'C.mp3' },
+  ], { rng }).state;
+  const midAdd = syncStarredRoundState(state, [clipA, clipB, clipC, clipD], {
+    folderId: 'star-dir',
+    rng,
+  });
+  assert.equal(midAdd.changed, true);
+  assert.equal(midAdd.state.set_number, 1);
+  assert.deepEqual(midAdd.state.queue, ['c2', 'c3']);
+  assert.equal(midAdd.state.tracks.c4.play_count, 0);
+
+  // 4. 남은 문장을 모두 끝내면 ROUND 2로 전환되고 c4까지 포함
+  state = finishTrack(midAdd.state, 'c2', [
+    { id: 'c1', name: 'A.mp3' },
+    { id: 'c2', name: 'B.mp3' },
+    { id: 'c3', name: 'C.mp3' },
+    { id: 'c4', name: 'D.mp3' },
+  ], { rng }).state;
+  const round2 = finishTrack(state, 'c3', [
+    { id: 'c1', name: 'A.mp3' },
+    { id: 'c2', name: 'B.mp3' },
+    { id: 'c3', name: 'C.mp3' },
+    { id: 'c4', name: 'D.mp3' },
+  ], { rng });
+  assert.equal(round2.setAdvanced, true);
+  assert.equal(round2.state.set_number, 2);
+  assert.deepEqual([...round2.state.queue].sort(), ['c1', 'c2', 'c3', 'c4']);
+
+  // 5. 현재 재생 문장 제거 시 currentTrackRemoved=true 반환
+  const removed = syncStarredRoundState(round2.state, [clipB, clipC, clipD], {
+    folderId: 'star-dir',
+    rng,
+  });
+  assert.equal(removed.currentTrackRemoved, true);
+  assert.deepEqual(removed.state.queue, ['c2', 'c3', 'c4']);
 });

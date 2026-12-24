@@ -30,6 +30,9 @@
   --color-record-bg: #FFF1F0;
   --color-record-bg-hover: #FFE1DF;
   --color-record-border: #F5C2C0;
+  --color-star: #C27803;
+  --color-star-bg: #FFFBEB;
+  --color-star-border: #F3D18E;
 
   /* Apple DesignMD — Spacing Tokens */
   --space-xxs: 8px;
@@ -89,6 +92,9 @@
   --color-record-bg: #2C1518;
   --color-record-bg-hover: #3D1C21;
   --color-record-border: #6E2B30;
+  --color-star: #FBBF24;
+  --color-star-bg: #2B2310;
+  --color-star-border: #6B511C;
 }
 
 *,
@@ -972,6 +978,225 @@ code {
   color: var(--color-muted);
 }
 
+.starred-folder-trigger {
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-xxs) var(--space-xs);
+  border: 1px solid var(--color-star-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-star-bg);
+  color: var(--color-body);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xxs);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.starred-folder-trigger:hover {
+  border-color: var(--color-star);
+}
+
+.starred-folder-trigger.is-playing {
+  border-color: var(--color-primary);
+}
+
+.starred-folder-left,
+.starred-folder-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.starred-folder-icon {
+  width: 18px;
+  height: 18px;
+  fill: var(--color-star);
+  flex-shrink: 0;
+}
+
+.starred-folder-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+.starred-folder-status {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-primary);
+  color: var(--color-on-primary);
+  white-space: nowrap;
+}
+
+.starred-folder-count {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-star);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.starred-folder-chevron {
+  font-size: 1.125rem;
+  line-height: 1;
+  color: var(--color-muted);
+}
+
+/* Starred Folder Modal & Round Player */
+.modal-starred-sheet {
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.starred-modal-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.starred-round-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color var(--transition-fast);
+}
+
+.starred-round-card.is-playing {
+  border-color: var(--color-primary);
+}
+
+.starred-round-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xxs);
+}
+
+.starred-round-meta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xxs);
+}
+
+.starred-round-pill {
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--color-accent-text);
+  background-color: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-full);
+  padding: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.starred-round-progress {
+  font-family: var(--font-display);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.starred-reset-btn {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 0.75rem;
+}
+
+.starred-now-playing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  padding: 2px 4px;
+}
+
+.starred-mode-badge {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-loop-bg);
+  color: var(--color-accent-text);
+  border: 1px solid var(--color-loop-border);
+}
+
+.starred-current-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  line-height: 1.3;
+  word-break: break-word;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.starred-current-meta {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.starred-controls-row {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1fr;
+  gap: var(--space-xxs);
+}
+
+.starred-ctrl-btn {
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 0.8125rem;
+  gap: 4px;
+}
+
+.starred-ctrl-main svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
+.starred-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xxs);
+}
+
+.starred-list-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-body);
+}
+
+.starred-recordings-list {
+  max-height: 36dvh;
+}
+
 .recordings-list {
   display: flex;
   flex-direction: column;
@@ -995,6 +1220,10 @@ code {
 .recording-item.is-playing {
   border-color: var(--color-primary);
   background-color: var(--color-loop-bg);
+}
+
+.recording-item.is-starred:not(.is-playing) {
+  border-color: var(--color-star-border);
 }
 
 .recording-item.is-current-track:not(.is-playing) {
@@ -1065,6 +1294,41 @@ code {
   white-space: nowrap;
 }
 
+.recording-star-btn {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-full);
+  background-color: var(--color-canvas);
+  color: var(--color-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.recording-star-btn:hover:not(:disabled),
+.recording-star-btn.is-starred {
+  background-color: var(--color-star-bg);
+  border-color: var(--color-star-border);
+  color: var(--color-star);
+}
+
+.recording-star-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.recording-star-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
 .recording-delete-btn {
   min-height: 44px;
   padding: 0 10px;
@@ -1079,7 +1343,12 @@ code {
   white-space: nowrap;
 }
 
-.recording-delete-btn:hover {
+.recording-delete-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.recording-delete-btn:hover:not(:disabled) {
   border-color: var(--color-accent-warm);
   color: var(--color-danger-text);
 }

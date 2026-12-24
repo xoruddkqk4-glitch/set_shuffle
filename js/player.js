@@ -1,6 +1,38 @@
 import { computeStats } from './state.js';
+import { filterRecordings } from './recorder.js';
 
 export const PLAYBACK_RATES = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
+
+/**
+ * Normalizes a recordings filter mode (`'all'`, `'regular'`, or `'starred'`).
+ * @param {unknown} filter
+ * @returns {'all' | 'regular' | 'starred'}
+ */
+export function normalizeRecordingsFilter(filter) {
+  if (filter === 'starred') return 'starred';
+  if (filter === 'regular') return 'regular';
+  return 'all';
+}
+
+/**
+ * Computes a short digital-silence lead-in delay (in seconds) before starting
+ * a Web Audio clip buffer so OS/Bluetooth audio sinks wake up before sample 0.
+ * Uses a minimal 10ms offset when the AudioContext is already warm/running.
+ * @param {number} [outputLatency]
+ * @param {{ coldStart?: boolean }} [options]
+ * @returns {number}
+ */
+export function computeClipStartDelay(outputLatency = 0, { coldStart = true } = {}) {
+  if (!coldStart) {
+    return 0.01;
+  }
+  const minDelay = 0.06;
+  const maxDelay = 0.18;
+  if (!Number.isFinite(outputLatency) || outputLatency <= 0) {
+    return minDelay;
+  }
+  return Math.min(Math.max(outputLatency, minDelay), maxDelay);
+}
 
 /**
  * Normalizes a requested UI theme string.
@@ -392,6 +424,9 @@ export class PlayerUIController {
     this.handlers = handlers;
     this.audio = document.getElementById('audio-element');
     this.clipAudio = document.getElementById('clip-audio-element');
+    if (this.clipAudio) {
+      this.clipAudio.loop = true;
+    }
     this.volumeSupported = detectVolumeSupport();
 
     this.playbackToken = 0;
@@ -411,8 +446,19 @@ export class PlayerUIController {
     this.isRecordingClip = false;
     this.activeClipId = null;
     this.loadingClipId = null;
+    this._clipAudioCtx = null;
+    this._clipSourceNode = null;
+    this._clipGainNode = null;
+    this._clipEngine = null;
+    this._clipPlayToken = 0;
+    this._activeClipMedia = null;
+    this._activeClipLoop = true;
+    this._clipBufferCache = new Map();
     this.recordings = [];
+    this.recordingsFilter = 'all';
+    this.starringClipIds = new Set();
     this._recordingsContext = { currentTrackId: null, hasToken: false };
+    this._starredRenderState = null;
     this._confirmDeleteClipId = null;
     this._confirmDeleteTimer = null;
     this.theme = normalizeTheme(document.documentElement?.dataset?.theme) || 'light';
@@ -461,8 +507,29 @@ export class PlayerUIController {
       loopEndLabel: document.getElementById('loop-end-label'),
       recordingsPanel: document.getElementById('recordings-panel'),
       recordingsCount: document.getElementById('recordings-count'),
+      btnOpenStarredFolder: document.getElementById('btn-open-starred-folder'),
+      starredFolderCount: document.getElementById('starred-folder-count'),
+      starredFolderStatus: document.getElementById('starred-folder-status'),
       recordingsList: document.getElementById('recordings-list'),
       recordingsEmpty: document.getElementById('recordings-empty'),
+      starredModal: document.getElementById('modal-starred-folder'),
+      starredModalCount: document.getElementById('starred-modal-count'),
+      btnStarredClose: document.getElementById('btn-starred-close'),
+      starredRoundCard: document.getElementById('starred-round-card'),
+      starredRoundNumber: document.getElementById('starred-round-number'),
+      starredRoundProgress: document.getElementById('starred-round-progress'),
+      btnStarredReset: document.getElementById('btn-starred-reset'),
+      starredModeBadge: document.getElementById('starred-mode-badge'),
+      starredCurrentTitle: document.getElementById('starred-current-title'),
+      starredCurrentMeta: document.getElementById('starred-current-meta'),
+      btnStarredPrev: document.getElementById('btn-starred-prev'),
+      btnStarredRandomPlay: document.getElementById('btn-starred-random-play'),
+      starredPlayIcon: document.getElementById('starred-play-icon'),
+      starredPauseIcon: document.getElementById('starred-pause-icon'),
+      starredPlayLabel: document.getElementById('starred-play-label'),
+      btnStarredNext: document.getElementById('btn-starred-next'),
+      starredRecordingsList: document.getElementById('starred-recordings-list'),
+      starredRecordingsEmpty: document.getElementById('starred-recordings-empty'),
       btnPrev: document.getElementById('btn-prev'),
       btnSeekBack: document.getElementById('btn-seek-back'),
       btnPlayPause: document.getElementById('btn-play-pause'),
@@ -539,6 +606,17 @@ export class PlayerUIController {
       this.handlers.onPickNewFolder();
     });
     this.el.btnPlayPause.addEventListener('click', () => this.handlers.onTogglePlayPause());
+    this.el.btnOpenStarredFolder?.addEventListener('click', () => {
+      this.handlers.onOpenStarredFolder?.();
+      this.showStarredFolderModal();
+    });
+    this.el.btnStarredClose?.addEventListener('click', () => this.hideModal(this.el.starredModal));
+    this.el.btnStarredRandomPlay?.addEventListener('click', () =>
+      this.handlers.onToggleStarredRandomPlay?.()
+    );
+    this.el.btnStarredPrev?.addEventListener('click', () => this.handlers.onStarredPrevious?.());
+    this.el.btnStarredNext?.addEventListener('click', () => this.handlers.onStarredNext?.());
+    this.el.btnStarredReset?.addEventListener('click', () => this.handlers.onStarredReset?.());
     this.el.btnLoopStart?.addEventListener('click', () => this.handleLoopStartClick());
     this.el.btnLoopRecord?.addEventListener('click', () => {
       if (!this.isLoopActive() || !this.activeTrackId || this.isRecordingClip) return;
@@ -697,10 +775,12 @@ export class PlayerUIController {
 
     for (const modalEl of [
       this.el.foldersModal,
+      this.el.starredModal,
       this.el.permissionModal,
       this.el.warningModal,
       this.el.resetModal,
     ]) {
+      if (!modalEl) continue;
       modalEl.addEventListener('click', (event) => {
         if (event.target === modalEl) {
           this.hideModal(modalEl);
@@ -771,14 +851,23 @@ export class PlayerUIController {
       this.clipAudio.addEventListener('play', refreshClips);
       this.clipAudio.addEventListener('pause', refreshClips);
       this.clipAudio.addEventListener('ended', () => {
+        if (this._clipEngine !== 'element' || this.clipAudio.loop) return;
+        const endedClipId = this.activeClipId;
         this.activeClipId = null;
         this.loadingClipId = null;
+        this._clipEngine = null;
+        this._activeClipMedia = null;
         this._renderRecordingsList();
+        if (endedClipId) {
+          this.handlers.onClipEnded?.(endedClipId);
+        }
       });
       this.clipAudio.addEventListener('error', () => {
-        if (!this.activeClipId) return;
+        if (!this.activeClipId || this._clipEngine !== 'element') return;
         this.activeClipId = null;
         this.loadingClipId = null;
+        this._clipEngine = null;
+        this._activeClipMedia = null;
         this._renderRecordingsList();
         this.showToast('녹음 음성을 재생하지 못했습니다.');
       });
@@ -820,6 +909,9 @@ export class PlayerUIController {
       this.audio.volume = volume;
       if (this.clipAudio) {
         this.clipAudio.volume = volume;
+      }
+      if (this._clipGainNode && this._clipAudioCtx) {
+        this._clipGainNode.gain.setValueAtTime(volume, this._clipAudioCtx.currentTime);
       }
       this.el.volumeValue.textContent = `${pct}%`;
     });
@@ -890,6 +982,7 @@ export class PlayerUIController {
 
   setPlaybackRate(rate) {
     const normalized = normalizePlaybackRate(rate);
+    const prevRate = this.playbackRate;
     this.playbackRate = normalized;
     this._applyPlaybackRateToAudio();
 
@@ -900,6 +993,14 @@ export class PlayerUIController {
       const isActive = normalizePlaybackRate(btn.dataset.rate) === normalized;
       btn.classList.toggle('is-active', isActive);
       btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    }
+
+    const crossedUnity = (prevRate === 1) !== (normalized === 1);
+    if (crossedUnity && this.activeClipId && this._activeClipMedia && this.isClipPlaying(this.activeClipId)) {
+      this.playClip(this.activeClipId, {
+        ...this._activeClipMedia,
+        loop: this._activeClipLoop,
+      }).catch(() => {});
     }
   }
 
@@ -1436,23 +1537,146 @@ export class PlayerUIController {
     this._renderProgress(false, true);
   }
 
+  /**
+   * Prepares Web Audio session synchronously inside a user tap handler so mobile
+   * browsers (iOS Safari / Android Chrome) preserve the user gesture and route
+   * clip playback through the media channel without muting on the silent switch.
+   */
+  prepareClipAudio() {
+    if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
+      try {
+        navigator.audioSession.type = 'playback';
+      } catch {
+        // Ignore unsupported audioSession transitions.
+      }
+    }
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!this._clipAudioCtx) {
+      try {
+        this._clipAudioCtx = new AudioCtx();
+      } catch {
+        this._clipAudioCtx = null;
+        return;
+      }
+    }
+    if (this._clipAudioCtx.state === 'suspended') {
+      this._clipAudioCtx.resume().catch(() => {});
+    }
+  }
+
+  _getClipVolume() {
+    return this.volumeSupported ? Math.min(Math.max(this.audio.volume, 0), 1) : 1;
+  }
+
+  _stopClipEngineOnly() {
+    if (this._clipSourceNode) {
+      // Null out onended before stop() so manual stops never advance a round.
+      this._clipSourceNode.onended = null;
+      try {
+        this._clipSourceNode.stop();
+      } catch {
+        // Ignore if source has not started or already stopped.
+      }
+      try {
+        this._clipSourceNode.disconnect();
+      } catch {
+        // Ignore disconnect failures.
+      }
+      this._clipSourceNode = null;
+    }
+    if (this._clipGainNode) {
+      try {
+        this._clipGainNode.disconnect();
+      } catch {
+        // Ignore disconnect failures.
+      }
+      this._clipGainNode = null;
+    }
+    if (this.clipAudio && (this._clipEngine === 'element' || this.clipAudio.getAttribute('src'))) {
+      this.clipAudio.pause();
+      this.clipAudio.removeAttribute('src');
+      this.clipAudio.load();
+    }
+    this._clipEngine = null;
+  }
+
+  /**
+   * Asynchronously pre-decodes an upcoming clip Blob into `_clipBufferCache`
+   * so round transitions start instantly with minimal warm delay.
+   * @param {string} clipId
+   * @param {Blob} blob
+   */
+  predecodeClipAudio(clipId, blob) {
+    if (!clipId || !blob || this._clipBufferCache.has(clipId) || !this._clipAudioCtx) return;
+    const ctx = this._clipAudioCtx;
+    blob
+      .arrayBuffer()
+      .then((buf) => ctx.decodeAudioData(buf.slice(0)))
+      .then((decoded) => {
+        if (!this._clipBufferCache.has(clipId)) {
+          this._clipBufferCache.set(clipId, decoded);
+        }
+      })
+      .catch(() => {
+        // Pre-decode failures are non-fatal; playback will decode on demand.
+      });
+  }
+
+  clearClipAudioCache(clipId = null) {
+    if (clipId) {
+      this._clipBufferCache.delete(clipId);
+    } else {
+      this._clipBufferCache.clear();
+    }
+  }
+
   setClipLoading(clipId) {
     this.loadingClipId = clipId;
     this._renderRecordingsList();
   }
 
+  setClipStarring(clipId, busy) {
+    if (!clipId) return;
+    if (busy) {
+      this.starringClipIds.add(clipId);
+    } else {
+      this.starringClipIds.delete(clipId);
+    }
+    this._renderRecordingsList();
+  }
+
+  setRecordingsFilter(filter) {
+    const normalized = normalizeRecordingsFilter(filter);
+    this.recordingsFilter = normalized;
+    const isStarred = normalized === 'starred';
+
+    if (this.el.btnRecordingsFilterAll) {
+      this.el.btnRecordingsFilterAll.classList.toggle('is-active', !isStarred);
+      this.el.btnRecordingsFilterAll.setAttribute('aria-pressed', !isStarred ? 'true' : 'false');
+    }
+    if (this.el.btnRecordingsFilterStarred) {
+      this.el.btnRecordingsFilterStarred.classList.toggle('is-active', isStarred);
+      this.el.btnRecordingsFilterStarred.setAttribute('aria-pressed', isStarred ? 'true' : 'false');
+    }
+
+    this._renderRecordingsList();
+  }
+
   isClipPlaying(clipId) {
-    return Boolean(
-      clipId &&
-        this.activeClipId === clipId &&
-        this.clipAudio &&
-        !this.clipAudio.paused &&
-        !this.clipAudio.ended
-    );
+    if (!clipId || this.activeClipId !== clipId) return false;
+    if (this._clipEngine === 'webaudio') {
+      return Boolean(this._clipSourceNode);
+    }
+    return Boolean(this.clipAudio && !this.clipAudio.paused && !this.clipAudio.ended);
   }
 
   toggleClipPause(clipId) {
     if (!this.clipAudio || this.activeClipId !== clipId) return false;
+    if (this._clipEngine === 'webaudio') {
+      this.stopClipPlayback();
+      return true;
+    }
     if (this.clipAudio.paused) {
       this.audio.pause();
       this.clipAudio.play().catch(() => {});
@@ -1463,15 +1687,98 @@ export class PlayerUIController {
     return true;
   }
 
-  async playClipUrl(clipId, blobUrl) {
-    if (!this.clipAudio) return;
+  /**
+   * Plays a saved clip with NO fade-in or fade-out.
+   * Defaults to single-sentence repeat (`loop: true`); Starred Round shuffle passes `loop: false`.
+   * Uses Web Audio API `AudioBufferSourceNode` with a flat constant GainNode at 1.0x
+   * speed (with warm/cold start lead-in offset), and falls back to `<audio>` when
+   * `playbackRate !== 1` (preserving pitch) or Web Audio is unavailable.
+   * @param {string} clipId
+   * @param {{ blob?: Blob | null, url?: string, loop?: boolean }} [media]
+   */
+  async playClip(clipId, { blob = null, url = '', loop = true } = {}) {
     if (!this.audio.paused) {
       this.audio.pause();
     }
+
+    this._clipPlayToken += 1;
+    const token = this._clipPlayToken;
+    this._stopClipEngineOnly();
     this.activeClipId = clipId;
+    this._activeClipMedia = { blob, url };
+    this._activeClipLoop = Boolean(loop);
     this.loadingClipId = null;
-    this.clipAudio.src = blobUrl;
+    this._renderRecordingsList();
+
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    const canUseWebAudio =
+      this.playbackRate === 1 &&
+      Boolean(AudioCtx) &&
+      (Boolean(blob) || this._clipBufferCache.has(clipId));
+
+    if (canUseWebAudio) {
+      try {
+        if (!this._clipAudioCtx) {
+          this._clipAudioCtx = new AudioCtx();
+        }
+        const ctx = this._clipAudioCtx;
+        const wasRunning = ctx.state === 'running';
+        if (!wasRunning && ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+        let audioBuffer = this._clipBufferCache.get(clipId) || null;
+        if (!audioBuffer && blob) {
+          const arrayBuffer = await blob.arrayBuffer();
+          audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+          this._clipBufferCache.set(clipId, audioBuffer);
+        }
+        if (this._clipPlayToken !== token) return;
+        if (audioBuffer) {
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.loop = Boolean(loop);
+          source.playbackRate.value = 1;
+
+          const gainNode = ctx.createGain();
+          // Constant flat gain: zero fade-in and zero fade-out.
+          gainNode.gain.setValueAtTime(this._getClipVolume(), ctx.currentTime);
+
+          source.connect(gainNode);
+          gainNode.connect(ctx.destination);
+
+          if (!loop) {
+            source.onended = () => {
+              if (this._clipPlayToken !== token || this._clipEngine !== 'webaudio') return;
+              this._clipSourceNode = null;
+              this._clipGainNode = null;
+              this._clipEngine = null;
+              this.activeClipId = null;
+              this._activeClipMedia = null;
+              this._renderRecordingsList();
+              this.handlers.onClipEnded?.(clipId);
+            };
+          }
+
+          const warmup = computeClipStartDelay(ctx.outputLatency, { coldStart: !wasRunning });
+          source.start(ctx.currentTime + warmup);
+
+          this._clipSourceNode = source;
+          this._clipGainNode = gainNode;
+          this._clipEngine = 'webaudio';
+          this._renderRecordingsList();
+          return;
+        }
+      } catch {
+        // Fall through to <audio> fallback if Web Audio decoding/start fails.
+      }
+    }
+
+    if (!this.clipAudio || !url || this._clipPlayToken !== token) return;
+    this.clipAudio.loop = Boolean(loop);
+    this.clipAudio.volume = this._getClipVolume();
+    this.clipAudio.src = url;
     this._applyPlaybackRateToAudio();
+    this._clipEngine = 'element';
     this._renderRecordingsList();
     try {
       await this.clipAudio.play();
@@ -1480,14 +1787,17 @@ export class PlayerUIController {
     }
   }
 
+  async playClipUrl(clipId, blobUrl) {
+    return this.playClip(clipId, { blob: null, url: blobUrl, loop: true });
+  }
+
   stopClipPlayback() {
-    if (this.clipAudio) {
-      this.clipAudio.pause();
-      this.clipAudio.removeAttribute('src');
-      this.clipAudio.load();
-    }
+    this._clipPlayToken += 1;
+    this._stopClipEngineOnly();
     this.activeClipId = null;
     this.loadingClipId = null;
+    this._activeClipMedia = null;
+    this._activeClipLoop = true;
     this._renderRecordingsList();
   }
 
@@ -1497,7 +1807,131 @@ export class PlayerUIController {
       currentTrackId: context.currentTrackId || null,
       hasToken: Boolean(context.hasToken),
     };
+    this._starredRenderState = context.starredRound || null;
     this._renderRecordingsList();
+  }
+
+  _buildRecordingRow(clip, { inStarredFolder = false } = {}) {
+    const playPath = 'M8 5v14l11-7z';
+    const pausePath = 'M6 19h4V5H6zm8-14v14h4V5z';
+    const starFilledPath =
+      'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z';
+    const starOutlinePath =
+      'M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z';
+
+    const isRandomPlaying = Boolean(this._starredRenderState?.isRandomPlaying);
+    const isPlaying = this.isClipPlaying(clip.id);
+    const isLoopingThis = isPlaying && this._activeClipLoop;
+    const isLoading = this.loadingClipId === clip.id;
+    const isStarred = Boolean(clip.starred);
+    const isStarring = this.starringClipIds.has(clip.id);
+    const isCurrentTrack = Boolean(
+      this._recordingsContext.currentTrackId &&
+        clip.trackId === this._recordingsContext.currentTrackId
+    );
+    const isConfirming = this._confirmDeleteClipId === clip.id;
+
+    const row = document.createElement('div');
+    row.className = 'recording-item';
+    if (isPlaying) row.classList.add('is-playing');
+    if (isStarred) row.classList.add('is-starred');
+    if (isCurrentTrack && !inStarredFolder) row.classList.add('is-current-track');
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'recording-play-btn';
+    playBtn.setAttribute(
+      'aria-label',
+      isLoopingThis
+        ? `${clip.trackName} 녹음 정지`
+        : `${clip.trackName} 녹음 반복 재생`
+    );
+    playBtn.setAttribute('aria-pressed', isLoopingThis ? 'true' : 'false');
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'recording-play-icon';
+    iconWrap.appendChild(createSvgIcon(isPlaying ? pausePath : playPath));
+
+    const textWrap = document.createElement('span');
+    textWrap.className = 'recording-text';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'recording-name';
+    nameEl.textContent = clip.trackName || clip.name;
+
+    const metaParts = [];
+    if (clip.startSec !== null && clip.endSec !== null) {
+      metaParts.push(`[${formatTime(clip.startSec)} ~ ${formatTime(clip.endSec)}]`);
+    }
+    const durText = formatClipDuration(clip.durationSec);
+    if (durText) metaParts.push(durText);
+    const createdText = formatClipCreatedAt(clip.createdTime);
+    if (createdText) metaParts.push(createdText);
+    if (isLoading) {
+      metaParts.push('불러오는 중...');
+    } else if (isPlaying) {
+      metaParts.push(isRandomPlaying && inStarredFolder ? '랜덤 재생 중' : '반복 중');
+    }
+
+    const metaEl = document.createElement('span');
+    metaEl.className = 'recording-meta';
+    metaEl.textContent = metaParts.join(' · ') || '저장된 음성';
+
+    textWrap.appendChild(nameEl);
+    textWrap.appendChild(metaEl);
+    playBtn.appendChild(iconWrap);
+    playBtn.appendChild(textWrap);
+    playBtn.addEventListener('click', () => {
+      this.handlers.onToggleClipPlay?.(clip);
+    });
+
+    const starBtn = document.createElement('button');
+    starBtn.type = 'button';
+    starBtn.className = isStarred ? 'recording-star-btn is-starred' : 'recording-star-btn';
+    starBtn.disabled = isStarring;
+    starBtn.setAttribute('aria-pressed', isStarred ? 'true' : 'false');
+    starBtn.setAttribute(
+      'aria-label',
+      isStarred ? `${clip.trackName} 별표 해제` : `${clip.trackName} 별표 표시`
+    );
+    starBtn.title = isStarred ? '별표 해제 (일반 폴더로 이동)' : '별표 표시 (별표 폴더로 이동)';
+    starBtn.appendChild(createSvgIcon(isStarred ? starFilledPath : starOutlinePath));
+    starBtn.addEventListener('click', () => {
+      this.handlers.onToggleClipStar?.(clip);
+    });
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = isConfirming
+      ? 'recording-delete-btn is-confirming'
+      : 'recording-delete-btn';
+    deleteBtn.disabled = isStarring;
+    deleteBtn.textContent = isConfirming ? '확인' : '삭제';
+    deleteBtn.setAttribute(
+      'aria-label',
+      isConfirming ? `${clip.trackName} 녹음 삭제 확인` : `${clip.trackName} 녹음 삭제`
+    );
+    deleteBtn.addEventListener('click', () => {
+      if (this._confirmDeleteClipId !== clip.id) {
+        this._clearDeleteConfirmation();
+        this._confirmDeleteClipId = clip.id;
+        this._confirmDeleteTimer = setTimeout(() => {
+          this._confirmDeleteClipId = null;
+          this._confirmDeleteTimer = null;
+          this._renderRecordingsList();
+        }, 3000);
+        this._renderRecordingsList();
+        return;
+      }
+      this._clearDeleteConfirmation();
+      this._renderRecordingsList();
+      this.handlers.onDeleteClip?.(clip);
+    });
+
+    row.appendChild(playBtn);
+    row.appendChild(starBtn);
+    row.appendChild(deleteBtn);
+    return row;
   }
 
   _clearDeleteConfirmation() {
@@ -1509,106 +1943,168 @@ export class PlayerUIController {
   }
 
   _renderRecordingsList() {
-    if (!this.el.recordingsList || !this.el.recordingsCount || !this.el.recordingsEmpty) return;
+    const regularItems = filterRecordings(this.recordings, 'regular');
+    const starredItems = filterRecordings(this.recordings, 'starred');
+    const starredById = new Map(starredItems.map((item) => [item.id, item]));
 
-    const listEl = this.el.recordingsList;
-    while (listEl.firstChild) {
-      listEl.removeChild(listEl.firstChild);
+    // 1. Main recordings panel (regular unstarred items only).
+    if (this.el.recordingsList && this.el.recordingsCount && this.el.recordingsEmpty) {
+      const listEl = this.el.recordingsList;
+      while (listEl.firstChild) {
+        listEl.removeChild(listEl.firstChild);
+      }
+      this.el.recordingsCount.textContent = String(regularItems.length);
+      this.el.recordingsEmpty.hidden = regularItems.length > 0;
+      this.el.recordingsEmpty.textContent =
+        starredItems.length > 0
+          ? '일반 구간 녹음이 없습니다. 별표 문장은 위 별표 폴더에서 확인하세요.'
+          : '반복 구간([ ~ ])을 지정한 뒤 녹음을 누르면 여기에 저장됩니다.';
+
+      for (const clip of regularItems) {
+        listEl.appendChild(this._buildRecordingRow(clip, { inStarredFolder: false }));
+      }
     }
 
-    const items = this.recordings;
-    this.el.recordingsCount.textContent = String(items.length);
-    this.el.recordingsEmpty.hidden = items.length > 0;
+    // 2. Starred Folder entry trigger summary & live playback badge.
+    const roundCtx = this._starredRenderState || {};
+    const roundState = roundCtx.starredState || null;
+    const isRandomPlaying = Boolean(roundCtx.isRandomPlaying);
+    const isReplayingPrev = Boolean(roundCtx.isReplayingPrevious);
+    const activeStarredClip = this.activeClipId ? starredById.get(this.activeClipId) : null;
+    const isAnyStarredPlaying = Boolean(
+      (isRandomPlaying && starredItems.length > 0) ||
+        (activeStarredClip && this.isClipPlaying(activeStarredClip.id))
+    );
 
-    const playPath = 'M8 5v14l11-7z';
-    const pausePath = 'M6 19h4V5H6zm8-14v14h4V5z';
-
-    for (const clip of items) {
-      const isPlaying = this.isClipPlaying(clip.id);
-      const isLoading = this.loadingClipId === clip.id;
-      const isCurrentTrack = Boolean(
-        this._recordingsContext.currentTrackId &&
-          clip.trackId === this._recordingsContext.currentTrackId
-      );
-      const isConfirming = this._confirmDeleteClipId === clip.id;
-
-      const row = document.createElement('div');
-      row.className = 'recording-item';
-      if (isPlaying) row.classList.add('is-playing');
-      if (isCurrentTrack) row.classList.add('is-current-track');
-
-      const playBtn = document.createElement('button');
-      playBtn.type = 'button';
-      playBtn.className = 'recording-play-btn';
-      playBtn.setAttribute(
-        'aria-label',
-        isPlaying ? `${clip.trackName} 녹음 정지` : `${clip.trackName} 녹음 재생`
-      );
-      playBtn.setAttribute('aria-pressed', isPlaying ? 'true' : 'false');
-
-      const iconWrap = document.createElement('span');
-      iconWrap.className = 'recording-play-icon';
-      iconWrap.appendChild(createSvgIcon(isPlaying ? pausePath : playPath));
-
-      const textWrap = document.createElement('span');
-      textWrap.className = 'recording-text';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'recording-name';
-      nameEl.textContent = clip.trackName || clip.name;
-
-      const metaParts = [];
-      if (clip.startSec !== null && clip.endSec !== null) {
-        metaParts.push(`[${formatTime(clip.startSec)} ~ ${formatTime(clip.endSec)}]`);
+    if (this.el.starredFolderCount) {
+      this.el.starredFolderCount.textContent = `${starredItems.length}개`;
+    }
+    if (this.el.btnOpenStarredFolder) {
+      this.el.btnOpenStarredFolder.classList.toggle('is-playing', isAnyStarredPlaying);
+    }
+    if (this.el.starredFolderStatus) {
+      if (isRandomPlaying && roundState) {
+        this.el.starredFolderStatus.textContent = `랜덤 ROUND ${roundState.set_number}`;
+        this.el.starredFolderStatus.hidden = false;
+      } else if (activeStarredClip && this.isClipPlaying(activeStarredClip.id)) {
+        this.el.starredFolderStatus.textContent = '반복 중';
+        this.el.starredFolderStatus.hidden = false;
+      } else {
+        this.el.starredFolderStatus.textContent = '';
+        this.el.starredFolderStatus.hidden = true;
       }
-      const durText = formatClipDuration(clip.durationSec);
-      if (durText) metaParts.push(durText);
-      const createdText = formatClipCreatedAt(clip.createdTime);
-      if (createdText) metaParts.push(createdText);
-      if (isLoading) metaParts.push('불러오는 중...');
+    }
 
-      const metaEl = document.createElement('span');
-      metaEl.className = 'recording-meta';
-      metaEl.textContent = metaParts.join(' · ') || '저장된 음성';
+    // 3. Starred Folder modal (round player + starred sentence list).
+    if (this.el.starredModalCount) {
+      this.el.starredModalCount.textContent = String(starredItems.length);
+    }
 
-      textWrap.appendChild(nameEl);
-      textWrap.appendChild(metaEl);
-      playBtn.appendChild(iconWrap);
-      playBtn.appendChild(textWrap);
-      playBtn.addEventListener('click', () => {
-        this.handlers.onToggleClipPlay?.(clip);
-      });
+    if (this.el.starredRoundCard) {
+      const stats = computeStats(roundState);
+      const hasStarred = starredItems.length > 0;
+      const headClip =
+        isReplayingPrev && roundCtx.previousClip
+          ? roundCtx.previousClip
+          : stats.currentTrackId
+            ? starredById.get(stats.currentTrackId) || null
+            : null;
+      const displayClip =
+        !isRandomPlaying && activeStarredClip && this.isClipPlaying(activeStarredClip.id)
+          ? activeStarredClip
+          : headClip;
 
-      const deleteBtn = document.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = isConfirming
-        ? 'recording-delete-btn is-confirming'
-        : 'recording-delete-btn';
-      deleteBtn.textContent = isConfirming ? '확인' : '삭제';
-      deleteBtn.setAttribute(
-        'aria-label',
-        isConfirming ? `${clip.trackName} 녹음 삭제 확인` : `${clip.trackName} 녹음 삭제`
-      );
-      deleteBtn.addEventListener('click', () => {
-        if (this._confirmDeleteClipId !== clip.id) {
-          this._clearDeleteConfirmation();
-          this._confirmDeleteClipId = clip.id;
-          this._confirmDeleteTimer = setTimeout(() => {
-            this._confirmDeleteClipId = null;
-            this._confirmDeleteTimer = null;
-            this._renderRecordingsList();
-          }, 3000);
-          this._renderRecordingsList();
-          return;
+      this.el.starredRoundCard.classList.toggle('is-playing', isAnyStarredPlaying);
+
+      if (this.el.starredRoundNumber) {
+        this.el.starredRoundNumber.textContent = `ROUND ${Math.max(1, stats.setNumber || 1)}`;
+      }
+      if (this.el.starredRoundProgress) {
+        this.el.starredRoundProgress.textContent = `${stats.completedCount} / ${stats.totalInSet}`;
+      }
+      if (this.el.btnStarredReset) {
+        this.el.btnStarredReset.disabled = !hasStarred;
+      }
+      if (this.el.btnStarredRandomPlay) {
+        this.el.btnStarredRandomPlay.disabled = !hasStarred;
+        this.el.btnStarredRandomPlay.setAttribute('aria-pressed', isRandomPlaying ? 'true' : 'false');
+      }
+      if (this.el.starredPlayIcon && this.el.starredPauseIcon) {
+        this.el.starredPlayIcon.classList.toggle('is-hidden', isRandomPlaying);
+        this.el.starredPlayIcon.toggleAttribute('hidden', isRandomPlaying);
+        this.el.starredPauseIcon.classList.toggle('is-hidden', !isRandomPlaying);
+        this.el.starredPauseIcon.toggleAttribute('hidden', !isRandomPlaying);
+      }
+      if (this.el.starredPlayLabel) {
+        this.el.starredPlayLabel.textContent = isRandomPlaying ? '일시정지' : '랜덤 재생';
+      }
+      if (this.el.btnStarredPrev) {
+        this.el.btnStarredPrev.disabled = !hasStarred || !roundCtx.hasPrevious;
+      }
+      if (this.el.btnStarredNext) {
+        this.el.btnStarredNext.disabled = !hasStarred;
+      }
+
+      if (this.el.starredModeBadge) {
+        if (isReplayingPrev && isRandomPlaying) {
+          this.el.starredModeBadge.textContent = '이전 문장 다시 듣기';
+          this.el.starredModeBadge.hidden = false;
+        } else if (isRandomPlaying) {
+          this.el.starredModeBadge.textContent = '랜덤 재생 중';
+          this.el.starredModeBadge.hidden = false;
+        } else if (activeStarredClip && this.isClipPlaying(activeStarredClip.id)) {
+          this.el.starredModeBadge.textContent = '문장 반복 중';
+          this.el.starredModeBadge.hidden = false;
+        } else {
+          this.el.starredModeBadge.textContent = '';
+          this.el.starredModeBadge.hidden = true;
         }
-        this._clearDeleteConfirmation();
-        this._renderRecordingsList();
-        this.handlers.onDeleteClip?.(clip);
-      });
+      }
 
-      row.appendChild(playBtn);
-      row.appendChild(deleteBtn);
-      listEl.appendChild(row);
+      if (this.el.starredCurrentTitle) {
+        this.el.starredCurrentTitle.textContent = displayClip
+          ? displayClip.trackName || displayClip.name
+          : '별표 문장이 없습니다';
+      }
+      if (this.el.starredCurrentMeta) {
+        if (!displayClip) {
+          this.el.starredCurrentMeta.textContent =
+            '구간 녹음에서 ☆ 버튼을 눌러 별표 폴더에 정리하세요.';
+        } else {
+          const metaParts = [];
+          if (displayClip.startSec !== null && displayClip.endSec !== null) {
+            metaParts.push(`[${formatTime(displayClip.startSec)} ~ ${formatTime(displayClip.endSec)}]`);
+          }
+          const durText = formatClipDuration(displayClip.durationSec);
+          if (durText) metaParts.push(durText);
+          if (isRandomPlaying) {
+            metaParts.push(`모든 문장 1회 재생 후 ROUND ${(stats.setNumber || 1) + 1}`);
+          } else if (activeStarredClip && this.isClipPlaying(activeStarredClip.id)) {
+            metaParts.push('선택한 문장 무한 반복 중');
+          } else {
+            metaParts.push('랜덤 재생 또는 아래 문장 터치로 반복');
+          }
+          this.el.starredCurrentMeta.textContent = metaParts.join(' · ');
+        }
+      }
+    }
+
+    if (this.el.starredRecordingsList && this.el.starredRecordingsEmpty) {
+      const starredListEl = this.el.starredRecordingsList;
+      while (starredListEl.firstChild) {
+        starredListEl.removeChild(starredListEl.firstChild);
+      }
+      this.el.starredRecordingsEmpty.hidden = starredItems.length > 0;
+      for (const clip of starredItems) {
+        starredListEl.appendChild(this._buildRecordingRow(clip, { inStarredFolder: true }));
+      }
+    }
+  }
+
+  showStarredFolderModal() {
+    this._renderRecordingsList();
+    if (this.el.starredModal) {
+      this.showModal(this.el.starredModal);
     }
   }
 

@@ -279,8 +279,26 @@
             <h2 class="recordings-title">구간 녹음</h2>
             <span id="recordings-count" class="recordings-count">0</span>
           </div>
-          <span class="recordings-hint">터치해서 재생</span>
+          <span class="recordings-hint">터치해서 반복 재생</span>
         </div>
+        <button
+          id="btn-open-starred-folder"
+          type="button"
+          class="starred-folder-trigger"
+          aria-label="별표 폴더 열기"
+        >
+          <span class="starred-folder-left">
+            <svg class="starred-folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
+            </svg>
+            <span class="starred-folder-label">별표 폴더</span>
+            <span id="starred-folder-status" class="starred-folder-status" hidden></span>
+          </span>
+          <span class="starred-folder-right">
+            <span id="starred-folder-count" class="starred-folder-count">0개</span>
+            <span class="starred-folder-chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
         <div id="recordings-list" class="recordings-list"></div>
         <p id="recordings-empty" class="recordings-empty">
           반복 구간([ ~ ])을 지정한 뒤 녹음을 누르면 여기에 저장됩니다.
@@ -334,7 +352,7 @@
     </main>
 
     <audio id="audio-element" preload="auto"></audio>
-    <audio id="clip-audio-element" preload="auto"></audio>
+    <audio id="clip-audio-element" preload="auto" loop></audio>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
@@ -458,6 +476,75 @@
           <button id="btn-reset-cancel" type="button" class="btn btn-ghost">취소</button>
           <button id="btn-reset-confirm" type="button" class="btn btn-danger" disabled>초기화 실행</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Modal: Starred Recordings Folder & Random Round Player -->
+    <div id="modal-starred-folder" class="modal-backdrop modal-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-starred-title" hidden>
+      <div class="modal-card modal-sheet modal-starred-sheet">
+        <div class="modal-header-row">
+          <div class="starred-modal-title-group">
+            <svg class="starred-folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
+            </svg>
+            <h3 id="modal-starred-title" class="modal-title">별표 폴더</h3>
+            <span id="starred-modal-count" class="recordings-count">0</span>
+          </div>
+          <button id="btn-starred-close" type="button" class="btn btn-ghost btn-compact">닫기</button>
+        </div>
+
+        <section id="starred-round-card" class="starred-round-card" aria-label="별표 문장 랜덤 라운드 재생">
+          <div class="starred-round-header">
+            <div class="starred-round-meta-group">
+              <span id="starred-round-number" class="starred-round-pill">ROUND 1</span>
+              <strong id="starred-round-progress" class="starred-round-progress">0 / 0</strong>
+            </div>
+            <button id="btn-starred-reset" type="button" class="btn btn-ghost starred-reset-btn" disabled>
+              초기화
+            </button>
+          </div>
+
+          <div class="starred-now-playing">
+            <span id="starred-mode-badge" class="starred-mode-badge" hidden></span>
+            <p id="starred-current-title" class="starred-current-title">별표 문장이 없습니다</p>
+            <p id="starred-current-meta" class="starred-current-meta">
+              구간 녹음에서 ☆ 버튼을 눌러 별표 폴더에 정리하세요.
+            </p>
+          </div>
+
+          <div class="starred-controls-row">
+            <button id="btn-starred-prev" type="button" class="btn btn-ghost starred-ctrl-btn" disabled>
+              이전
+            </button>
+            <button
+              id="btn-starred-random-play"
+              type="button"
+              class="btn btn-primary starred-ctrl-btn starred-ctrl-main"
+              aria-pressed="false"
+              disabled
+            >
+              <svg id="starred-play-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+              <svg id="starred-pause-icon" class="is-hidden" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                <path d="M6 19h4V5H6zm8-14v14h4V5z" />
+              </svg>
+              <span id="starred-play-label">랜덤 재생</span>
+            </button>
+            <button id="btn-starred-next" type="button" class="btn btn-ghost starred-ctrl-btn" disabled>
+              다음
+            </button>
+          </div>
+        </section>
+
+        <div class="starred-list-header">
+          <span class="starred-list-title">저장된 별표 문장</span>
+          <span class="recordings-hint">터치해서 문장 반복</span>
+        </div>
+        <div id="starred-recordings-list" class="recordings-list starred-recordings-list"></div>
+        <p id="starred-recordings-empty" class="recordings-empty">
+          별표 표시한 문장이 없습니다. 구간 녹음 목록에서 ☆ 버튼을 누르면 이 폴더에 저장됩니다.
+        </p>
       </div>
     </div>
 

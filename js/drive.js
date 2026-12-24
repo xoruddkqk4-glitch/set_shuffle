@@ -55,23 +55,26 @@ export class DriveApiError extends Error {
 
 /**
  * Separates direct folder children into MP3 audio entries, history JSON entries,
- * and an optional recordings subfolder ID. Excludes subfolders and Drive shortcuts
- * from MP3 listings.
+ * and optional recordings / starred recordings subfolder IDs. Excludes subfolders
+ * and Drive shortcuts from MP3 listings.
  * @param {Array<{ id: string, name: string, mimeType?: string }>} files
  * @param {string} [historyFilename]
  * @param {string} [recordingsFolderName]
+ * @param {string} [starredRecordingsFolderName]
  */
 export function classifyFolderEntries(
   files,
   historyFilename = 'play_history.json',
-  recordingsFolderName = 'setshuffle_recordings'
+  recordingsFolderName = 'setshuffle_recordings',
+  starredRecordingsFolderName = 'setshuffle_starred_recordings'
 ) {
   const mp3Files = [];
   const historyFiles = [];
   let recordingsFolderId = null;
+  let starredRecordingsFolderId = null;
 
   if (!Array.isArray(files)) {
-    return { mp3Files, historyFiles, recordingsFolderId };
+    return { mp3Files, historyFiles, recordingsFolderId, starredRecordingsFolderId };
   }
 
   for (const file of files) {
@@ -80,6 +83,8 @@ export function classifyFolderEntries(
     if (mimeType === FOLDER_MIME) {
       if (file.name === recordingsFolderName && !recordingsFolderId) {
         recordingsFolderId = file.id;
+      } else if (file.name === starredRecordingsFolderName && !starredRecordingsFolderId) {
+        starredRecordingsFolderId = file.id;
       }
       continue;
     }
@@ -98,7 +103,7 @@ export function classifyFolderEntries(
     }
   }
 
-  return { mp3Files, historyFiles, recordingsFolderId };
+  return { mp3Files, historyFiles, recordingsFolderId, starredRecordingsFolderId };
 }
 
 function escapeDriveQueryValue(value) {
@@ -331,11 +336,13 @@ export class DriveClient {
     fetchFn = globalThis.fetch.bind(globalThis),
     historyFilename = 'play_history.json',
     recordingsFolderName = 'setshuffle_recordings',
+    starredRecordingsFolderName = 'setshuffle_starred_recordings',
   }) {
     this.getAccessToken = getAccessToken;
     this.fetchFn = fetchFn;
     this.historyFilename = historyFilename;
     this.recordingsFolderName = recordingsFolderName;
+    this.starredRecordingsFolderName = starredRecordingsFolderName;
   }
 
   _requireToken() {
@@ -425,7 +432,12 @@ export class DriveClient {
       pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
     } while (pageToken);
 
-    return classifyFolderEntries(allFiles, this.historyFilename, this.recordingsFolderName);
+    return classifyFolderEntries(
+      allFiles,
+      this.historyFilename,
+      this.recordingsFolderName,
+      this.starredRecordingsFolderName
+    );
   }
 
   /**
@@ -524,13 +536,14 @@ export class DriveClient {
   }
 
   /**
-   * Finds an existing recordings subfolder directly inside `parentFolderId`.
+   * Finds an existing subfolder by name directly inside `parentFolderId`.
    * @param {string} parentFolderId
+   * @param {string} folderName
    * @returns {Promise<string | null>}
    */
-  async findRecordingsFolder(parentFolderId) {
+  async findSubfolder(parentFolderId, folderName) {
     const escapedParent = escapeDriveQueryValue(parentFolderId);
-    const escapedName = escapeDriveQueryValue(this.recordingsFolderName);
+    const escapedName = escapeDriveQueryValue(folderName);
     const query = `'${escapedParent}' in parents and name = '${escapedName}' and mimeType = '${FOLDER_MIME}' and trashed = false`;
     const params = new URLSearchParams({
       q: query,
@@ -546,17 +559,18 @@ export class DriveClient {
   }
 
   /**
-   * Creates the recordings subfolder directly inside `parentFolderId`.
+   * Creates a subfolder with `folderName` directly inside `parentFolderId`.
    * @param {string} parentFolderId
+   * @param {string} folderName
    * @returns {Promise<string>}
    */
-  async createRecordingsFolder(parentFolderId) {
+  async createSubfolder(parentFolderId, folderName) {
     const url = 'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true';
     const response = await this._fetchWithHandling(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify({
-        name: this.recordingsFolderName,
+        name: folderName,
         mimeType: FOLDER_MIME,
         parents: [parentFolderId],
       }),
@@ -566,16 +580,123 @@ export class DriveClient {
   }
 
   /**
+   * Ensures a named subfolder exists inside `parentFolderId` and returns its ID.
+   * @param {string} parentFolderId
+   * @param {string} folderName
+   * @param {string | null} [cachedId]
+   * @returns {Promise<string>}
+   */
+  async ensureSubfolder(parentFolderId, folderName, cachedId = null) {
+    if (cachedId) return cachedId;
+    const found = await this.findSubfolder(parentFolderId, folderName);
+    if (found) return found;
+    return this.createSubfolder(parentFolderId, folderName);
+  }
+
+  /**
+   * Finds an existing recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string | null>}
+   */
+  async findRecordingsFolder(parentFolderId) {
+    return this.findSubfolder(parentFolderId, this.recordingsFolderName);
+  }
+
+  /**
+   * Creates the recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string>}
+   */
+  async createRecordingsFolder(parentFolderId) {
+    return this.createSubfolder(parentFolderId, this.recordingsFolderName);
+  }
+
+  /**
    * Ensures the recordings subfolder exists and returns its Drive file ID.
    * @param {string} parentFolderId
    * @param {string | null} [cachedId]
    * @returns {Promise<string>}
    */
   async ensureRecordingsFolder(parentFolderId, cachedId = null) {
-    if (cachedId) return cachedId;
-    const found = await this.findRecordingsFolder(parentFolderId);
-    if (found) return found;
-    return this.createRecordingsFolder(parentFolderId);
+    return this.ensureSubfolder(parentFolderId, this.recordingsFolderName, cachedId);
+  }
+
+  /**
+   * Finds an existing starred recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string | null>}
+   */
+  async findStarredRecordingsFolder(parentFolderId) {
+    return this.findSubfolder(parentFolderId, this.starredRecordingsFolderName);
+  }
+
+  /**
+   * Creates the starred recordings subfolder directly inside `parentFolderId`.
+   * @param {string} parentFolderId
+   * @returns {Promise<string>}
+   */
+  async createStarredRecordingsFolder(parentFolderId) {
+    return this.createSubfolder(parentFolderId, this.starredRecordingsFolderName);
+  }
+
+  /**
+   * Ensures the starred recordings subfolder exists and returns its Drive file ID.
+   * @param {string} parentFolderId
+   * @param {string | null} [cachedId]
+   * @returns {Promise<string>}
+   */
+  async ensureStarredRecordingsFolder(parentFolderId, cachedId = null) {
+    return this.ensureSubfolder(parentFolderId, this.starredRecordingsFolderName, cachedId);
+  }
+
+  /**
+   * Moves a Drive file into `addParentId`, removing `removeParentId` (or existing
+   * non-destination parents fetched from Drive when `removeParentId` is omitted).
+   * @param {string} fileId
+   * @param {{ addParentId: string, removeParentId?: string }} options
+   */
+  async moveFileToFolder(fileId, { addParentId, removeParentId = '' } = {}) {
+    if (!fileId) {
+      throw new Error('이동할 파일 ID가 없습니다.');
+    }
+    if (!addParentId) {
+      throw new Error('대상 폴더 ID가 없습니다.');
+    }
+
+    let removeIds = [];
+    if (removeParentId) {
+      if (removeParentId !== addParentId) {
+        removeIds = [removeParentId];
+      }
+    } else {
+      const metaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=parents&supportsAllDrives=true`;
+      const metaResponse = await this._fetchWithHandling(metaUrl, { method: 'GET' });
+      const meta = await metaResponse.json();
+      const parents = Array.isArray(meta?.parents) ? meta.parents : [];
+      removeIds = parents.filter((p) => p && p !== addParentId);
+      if (removeIds.length === 0 && parents.includes(addParentId)) {
+        return { id: fileId, parents: [addParentId] };
+      }
+    }
+
+    const params = new URLSearchParams({
+      addParents: addParentId,
+      fields: 'id,parents',
+      supportsAllDrives: 'true',
+    });
+    if (removeIds.length > 0) {
+      params.set('removeParents', removeIds.join(','));
+    }
+
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`;
+    const response = await this._fetchWithHandling(url, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: '{}',
+    });
+    return response.json();
   }
 
   /**
@@ -595,7 +716,7 @@ export class DriveClient {
         q: query,
         orderBy: 'createdTime desc',
         pageSize: '200',
-        fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,description)',
+        fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,description,parents)',
         supportsAllDrives: 'true',
         includeItemsFromAllDrives: 'true',
       });

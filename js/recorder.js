@@ -5,9 +5,12 @@
  * be tested deterministically with `node --test`.
  */
 
+import { computeStats, createInitialState, syncFolderTracks } from './state.js';
+
 export const MAX_CLIP_DURATION_SECONDS = 180;
 export const DEFAULT_CLIP_SAMPLE_RATE = 24000;
 export const RECORDINGS_FOLDER_NAME = 'setshuffle_recordings';
+export const STARRED_RECORDINGS_FOLDER_NAME = 'setshuffle_starred_recordings';
 
 function pad2(n) {
   return String(Math.floor(Math.max(0, n))).padStart(2, '0');
@@ -76,12 +79,17 @@ export function buildRecordingMetadata({ trackId = '', trackName = '', startSec,
  * Parses a Drive recording file object into a normalized UI item.
  * Falls back safely when `description` is missing or malformed.
  * @param {object} file
+ * @param {{ starred?: boolean, folderId?: string }} [options]
  */
-export function parseRecordingMetadata(file) {
+export function parseRecordingMetadata(file, { starred = false, folderId = '' } = {}) {
   const id = String(file?.id || '');
   const name = String(file?.name || 'clip.wav');
   const size = Number(file?.size) || 0;
   const createdTime = typeof file?.createdTime === 'string' ? file.createdTime : '';
+  const resolvedFolderId = String(
+    folderId ||
+      (Array.isArray(file?.parents) && typeof file.parents[0] === 'string' ? file.parents[0] : '')
+  );
 
   let trackId = '';
   let trackName = name;
@@ -122,6 +130,149 @@ export function parseRecordingMetadata(file) {
     startSec,
     endSec,
     durationSec,
+    starred: Boolean(starred),
+    folderId: resolvedFolderId,
+  };
+}
+
+/**
+ * Merges regular and starred Drive recording file lists into a deduplicated,
+ * newest-first list. Starred entries take precedence if an ID appears in both.
+ * @param {Array<object>} regularFiles
+ * @param {Array<object>} starredFiles
+ * @param {{ regularFolderId?: string, starredFolderId?: string }} [options]
+ */
+export function mergeRecordingLists(
+  regularFiles,
+  starredFiles,
+  { regularFolderId = '', starredFolderId = '' } = {}
+) {
+  const byId = new Map();
+
+  if (Array.isArray(regularFiles)) {
+    for (const file of regularFiles) {
+      const parsed = parseRecordingMetadata(file, {
+        starred: false,
+        folderId: regularFolderId,
+      });
+      if (parsed.id) {
+        byId.set(parsed.id, parsed);
+      }
+    }
+  }
+
+  if (Array.isArray(starredFiles)) {
+    for (const file of starredFiles) {
+      const parsed = parseRecordingMetadata(file, {
+        starred: true,
+        folderId: starredFolderId,
+      });
+      if (parsed.id) {
+        byId.set(parsed.id, parsed);
+      }
+    }
+  }
+
+  const getTimestamp = (item) => {
+    const ms = Date.parse(item?.createdTime || '');
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  return Array.from(byId.values()).sort((a, b) => getTimestamp(b) - getTimestamp(a));
+}
+
+/**
+ * Filters a recordings list by view mode (`'all'`, `'regular'`, or `'starred'`).
+ * @param {Array<object>} recordings
+ * @param {'all' | 'regular' | 'starred'} [filter]
+ */
+export function filterRecordings(recordings, filter = 'all') {
+  if (!Array.isArray(recordings)) return [];
+  if (filter === 'starred') {
+    return recordings.filter((item) => Boolean(item?.starred));
+  }
+  if (filter === 'regular') {
+    return recordings.filter((item) => !item?.starred);
+  }
+  return [...recordings];
+}
+
+/**
+ * Synchronizes a starred-folder SET/Round playback state with the current list
+ * of starred recordings.
+ *
+ * - Before Round 1 has any completed sentences, adding/removing/renaming items
+ *   refreshes Round 1 immediately so newly starred sentences join right away.
+ * - Once Round 1 is underway (or in Round 2+), delegates to `syncFolderTracks`
+ *   so newly starred items join the next round while removals update cleanly.
+ *
+ * @param {object | null} state
+ * @param {Array<object>} starredRecordings
+ * @param {{ folderId?: string, rng?: () => number }} [options]
+ */
+export function syncStarredRoundState(
+  state,
+  starredRecordings,
+  { folderId = 'starred', rng = Math.random } = {}
+) {
+  const files = Array.isArray(starredRecordings)
+    ? starredRecordings
+        .filter((item) => item && typeof item.id === 'string' && item.id)
+        .map((item) => ({
+          id: item.id,
+          name: item.trackName || item.name || item.id,
+        }))
+    : [];
+
+  if (!state) {
+    return {
+      state: createInitialState(folderId, files, rng),
+      changed: true,
+      currentTrackRemoved: false,
+      setAdvanced: false,
+    };
+  }
+
+  const isFreshRoundOne =
+    state.set_number === 1 &&
+    state.set_ids.length === state.queue.length &&
+    computeStats(state).totalPlayCount === 0;
+
+  if (isFreshRoundOne) {
+    const fileMap = new Map(files.map((f) => [f.id, f]));
+    const existingSet = new Set(state.set_ids);
+    const isSameSet =
+      existingSet.size === fileMap.size &&
+      Array.from(fileMap.entries()).every(
+        ([id, file]) => existingSet.has(id) && state.tracks?.[id]?.name === file.name
+      );
+
+    if (isSameSet) {
+      return {
+        state,
+        changed: false,
+        currentTrackRemoved: false,
+        setAdvanced: false,
+      };
+    }
+
+    const prevHead = state.queue[0] || null;
+    const fresh = createInitialState(folderId, files, rng);
+    fresh.revision = (Number.isInteger(state.revision) ? state.revision : 0) + 1;
+    return {
+      state: fresh,
+      changed: true,
+      currentTrackRemoved: Boolean(prevHead && !fileMap.has(prevHead)),
+      setAdvanced: false,
+    };
+  }
+
+  const synced = syncFolderTracks(state, files, rng);
+  return {
+    state: synced.state,
+    changed: synced.changed,
+    currentTrackRemoved: synced.currentTrackRemoved,
+    setAdvanced: synced.setAdvanced,
   };
 }
 
