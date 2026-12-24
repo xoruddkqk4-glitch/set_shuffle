@@ -230,3 +230,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 18:18] 업데이트 이력 (Commit ID: cab2ec7)
 - **수정 내용**: 폴더 수동 갱신 버튼(`#btn-refresh-folder`)의 `동기화` 텍스트를 `btn-icon-only`(44×44) 새로고침(`↻`) SVG 아이콘과 `"폴더 새로고침"` 접근성 라벨·툴팁으로 변경하고, 빈 폴더 안내 문구를 `새로고침하세요.`로 통일(`index.html`, `js/player.js`)
 - **검증 결과**: `node --check js/player.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
+
+## [2026-12-24 18:26] 업데이트 이력 (Commit ID: 9f4d087)
+- **수정 내용**: 구간 녹음 저장 성공 시 같은 구간이 중복 녹음되지 않도록 `handleRecordLoop`에서 `ui.clearLoop({ silent: true })`를 호출해 구간 반복(`[`, `]`) 및 `#progress-loop-range`를 자동 해제하고 성공 토스트 문구를 갱신(저장 실패 시에는 재시도를 위해 반복 구간 유지)(`js/app.js`)
+- **검증 결과**: `node --check js/app.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
