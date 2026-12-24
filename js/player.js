@@ -938,7 +938,7 @@ export class PlayerUIController {
 
     if (stats.totalInSet === 0 || !stats.currentTrackId) {
       this.el.trackTitle.textContent = '재생할 MP3가 없습니다';
-      this.el.trackSubtitle.textContent = '선택한 폴더 바로 아래에 MP3 파일을 추가한 뒤 동기화하세요.';
+      this.el.trackSubtitle.textContent = '선택한 폴더 바로 아래에 MP3 파일을 추가한 뒤 새로고침하세요.';
       this.el.trackPlayCount.textContent = '0';
       this.el.btnPlayPause.disabled = true;
       this.el.btnLoopStart.disabled = true;
