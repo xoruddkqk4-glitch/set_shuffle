@@ -252,3 +252,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 23:18] 업데이트 이력 (Commit ID: 1f57124)
 - **수정 내용**: 모바일 터치 sticky `:hover`로 별표 미선택 버튼(`☆`) 배경이 노란색으로 남던 현상 수정(`styles.css`) — 노란색 별표 스타일을 `.recording-star-btn.is-starred` 전용으로 분리하고, `.recording-star-btn` 중립 호버 및 `.recording-delete-btn` 호버를 `@media (hover: hover) and (pointer: fine)`으로 제한
 - **검증 결과**: `node --test tests/state.test.js tests/sync.test.js` 36/36 통과
+
+## [2026-12-24 23:24] 업데이트 이력 (Commit ID: f3c6a05)
+- **수정 내용**: 플레이어 하단 패널 순서를 재생 속도 → 구간 녹음 → 누적 관련 정보 순으로 재배치(`index.html`)하고, 누적 횟수 2개 패널(`.stat-card`)을 1줄 가로형(`min-height: 36px`, `padding: 8px 12px`, 라벨 `0.6875rem`, 수치 `0.9375rem`)으로 변경해 세로 높이를 기존 대비 약 1/2로 축소(`styles.css`)
+- **검증 결과**: `node --test tests/state.test.js tests/sync.test.js` 36/36 통과
