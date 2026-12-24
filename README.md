@@ -248,3 +248,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 23:09] 업데이트 이력 (Commit ID: f19426d)
 - **수정 내용**: 저장된 구간 음성 기본 반복 재생·페이드 인/아웃 제거·별표 전용 폴더 및 라운드 랜덤 재생 구현(`index.html`, `styles.css`, `js/recorder.js`, `js/drive.js`, `js/player.js`, `js/app.js`, `tests/sync.test.js`) — Web Audio API `AudioBufferSourceNode` + 고정 볼륨 `GainNode`(`1.0x` 무페이드 루프, 웜 스타트 `10ms`/콜드 스타트 `60~180ms` 리드인, 배속 변경 시 `<audio loop>` 음정 유지 폴백), Google Drive `setshuffle_starred_recordings` 별도 폴더 생성/이동(`moveFileToFolder`), 전용 `별표 폴더` 바텀 시트(`#modal-starred-folder`), 별표 문장 단위 무한 반복 + `ROUND N` Fisher-Yates 랜덤 재생(`syncStarredRoundState`, 프리디코딩, `이전`/`다음`/`초기화`, IndexedDB `starredState:<folderId>` 저장)
 - **검증 결과**: `node --check` 4개 JS 모듈(`recorder.js`, `drive.js`, `player.js`, `app.js`) 통과, `node --test tests/state.test.js tests/sync.test.js` 36/36 통과
+
+## [2026-12-24 23:18] 업데이트 이력 (Commit ID: 1f57124)
+- **수정 내용**: 모바일 터치 sticky `:hover`로 별표 미선택 버튼(`☆`) 배경이 노란색으로 남던 현상 수정(`styles.css`) — 노란색 별표 스타일을 `.recording-star-btn.is-starred` 전용으로 분리하고, `.recording-star-btn` 중립 호버 및 `.recording-delete-btn` 호버를 `@media (hover: hover) and (pointer: fine)`으로 제한
+- **검증 결과**: `node --test tests/state.test.js tests/sync.test.js` 36/36 통과
