@@ -226,3 +226,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 18:08] 업데이트 이력 (Commit ID: bbcec7e)
 - **수정 내용**: 재생 위치 자동 저장·이어 듣기(`playback_position`, 일시정지 1분 경과 및 `visibilitychange`/`pagehide`/`beforeunload` `keepalive` PATCH 저장, `areStatesEqual` 충돌 방지), `[`·`]` 사이 구간 녹음 버튼(`#btn-loop-record`, 3열 레이아웃) 및 Web Audio 모노 16-bit WAV 구간 추출(`js/recorder.js`), Google Drive `setshuffle_recordings` 하위 폴더 업로드/목록/휴지통 삭제(`js/drive.js`), 플레이어 하단 터치 재생 `구간 녹음` 목록(`#recordings-panel`, `#clip-audio-element`), Pages 배포 워크플로에 `js/recorder.js` 포함(`.github/workflows/deploy.yml`)
 - **검증 결과**: `node --check` 6개 JS 모듈(`state.js`, `recorder.js`, `drive.js`, `storage.js`, `player.js`, `app.js`) 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
+
+## [2026-12-24 18:18] 업데이트 이력 (Commit ID: cab2ec7)
+- **수정 내용**: 폴더 수동 갱신 버튼(`#btn-refresh-folder`)의 `동기화` 텍스트를 `btn-icon-only`(44×44) 새로고침(`↻`) SVG 아이콘과 `"폴더 새로고침"` 접근성 라벨·툴팁으로 변경하고, 빈 폴더 안내 문구를 `새로고침하세요.`로 통일(`index.html`, `js/player.js`)
+- **검증 결과**: `node --check js/player.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
