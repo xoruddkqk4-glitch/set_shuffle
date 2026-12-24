@@ -18,7 +18,7 @@
   - MP3가 0개이면 SET을 만들거나 `set_number`를 올리지 않습니다.
 - **엄격한 재생/완료 규칙**
   - `<audio>`의 네이티브 `ended` 이벤트가 `queue[0]`에 대해 발생했을 때만 `play_count + 1` 처리합니다.
-  - 재생 막대는 **표시 전용**이며, Media Session 잠금 화면 컨트롤에서도 탐색(`seekto`, `seekbackward`, `seekforward`)을 `null`로 비활성화합니다. (일부 OS 잠금 화면 자체 스크러버에 대응하는 `seeking` 소프트 가드 포함)
+  - 재생 막대는 클릭·모바일 터치·드래그 탐색(Seek, 44px 터치 영역·키보드 슬라이더 지원)이 가능하며, 우측 끝 0.5초 마진 클램핑으로 의도치 않은 `ended` 완료 집계를 방지합니다. Media Session 잠금 화면 컨트롤의 탐색(`seekto`, `seekbackward`, `seekforward`)은 계속 `null`로 비활성화하고 `seeking` 소프트 가드로 외부 스크러버를 보호합니다.
   - **다음 곡**: 횟수 증가 없이 현재 곡을 `queue` 맨 뒤로 이동합니다(1곡 남으면 처음부터 재생).
   - **이전 곡**: `isReplayingPrevious` 플래그를 켜서 직전 곡을 다시 듣기만 합니다. 이전 곡 재생이 끝나 `ended`가 발생해도 완료 처리(`finishTrack`)를 실행하지 않고 즉시 `queue[0]`을 처음부터 재생합니다.
   - **재생 속도 조절**: `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x` 프리셋을 지원하며 음정 유지(`preservesPitch`)가 적용됩니다. 선택한 속도는 기기(IndexedDB)에 저장되어 곡이 바뀌거나 새로고침해도 유지됩니다.
@@ -178,6 +178,7 @@ node --test tests/state.test.js tests/sync.test.js
 - `keepalive` 업로드로 원격과 동일 상태일 때(`areStatesEqual`) `SyncCoordinator` 충돌 없이 동기화 처리
 - `setshuffle_recordings` 폴더 식별/MP3 제외, Drive `keepalive` PATCH 및 녹음 폴더·업로드·목록·휴지통 API 호출
 - `js/recorder.js` WAV 인코딩(RIFF/WAVE 헤더·모노 다운믹스·다운샘플·3분 제한) 및 메타데이터 직렬화/파싱 왕복 검증
+- 재생 바 비율 이동(`computeSeekTimeFromRatio`) 경계값 및 끝단 0.5초 마진 클램핑
 
 ---
 
@@ -234,3 +235,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 18:26] 업데이트 이력 (Commit ID: 9f4d087)
 - **수정 내용**: 구간 녹음 저장 성공 시 같은 구간이 중복 녹음되지 않도록 `handleRecordLoop`에서 `ui.clearLoop({ silent: true })`를 호출해 구간 반복(`[`, `]`) 및 `#progress-loop-range`를 자동 해제하고 성공 토스트 문구를 갱신(저장 실패 시에는 재시도를 위해 반복 구간 유지)(`js/app.js`)
 - **검증 결과**: `node --check js/app.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
+
+## [2026-12-24 18:35] 업데이트 이력 (Commit ID: 2304fc1)
+- **수정 내용**: 재생 가로 그래프(`#progress-bar`) 클릭·모바일 터치·드래그 탐색(Seek) 구현(`index.html`, `styles.css`, `js/player.js`, `tests/sync.test.js`, `.plans/2026-12-24_1829_progress_bar_seek_plan.md`) — 8px 레일 + 44px 터치 영역(`touch-action: none`), `#progress-thumb` 핸들 및 `.is-scrubbing` 실시간 프리뷰, `computeSeekTimeFromRatio` 우측 끝 0.5초 마진 클램핑(`ended` 오집계 방지), `role="slider"`·키보드(`ArrowLeft`/`ArrowRight`/`Home`/`End`) 지원, 구간 반복 바깥 터치 시 자동 해제 및 안쪽 터치 시 구간 유지
+- **검증 결과**: `node --check js/player.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 31/31 통과
