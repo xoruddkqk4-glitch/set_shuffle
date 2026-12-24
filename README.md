@@ -12,7 +12,8 @@
 
 - **SET 기반 Fisher-Yates 셔플**
   - SET 시작 시 한 번만 `queue`를 생성하고 저장합니다.
-  - 앱을 닫거나 새로고침하면 IndexedDB에 저장된 `queue[0]`을 처음부터 다시 보여 주고, Google 연결 후 재생을 이어갑니다.
+  - 앱을 닫거나 새로고침하면 IndexedDB에 저장된 `queue[0]`을 복원하고, 저장된 재생 위치(`playback_position`)가 있으면 Google 연결 후 해당 시점부터 이어서 재생합니다.
+  - 일시정지 후 **1분 이상** 지나거나 창을 닫을 때(`visibilitychange`, `pagehide`, `beforeunload`) 재생 위치를 `play_history.json`에 `keepalive` PATCH로 저장하며, 곡 완료·건너뛰기·현재 곡 삭제·기록 초기화 시 자동으로 비웁니다.
   - 완료한 곡은 `set_ids`에서 `queue`를 뺀 값으로만 계산하며 별도 완료 필드를 중복 저장하지 않습니다.
   - MP3가 0개이면 SET을 만들거나 `set_number`를 올리지 않습니다.
 - **엄격한 재생/완료 규칙**
@@ -21,7 +22,7 @@
   - **다음 곡**: 횟수 증가 없이 현재 곡을 `queue` 맨 뒤로 이동합니다(1곡 남으면 처음부터 재생).
   - **이전 곡**: `isReplayingPrevious` 플래그를 켜서 직전 곡을 다시 듣기만 합니다. 이전 곡 재생이 끝나 `ended`가 발생해도 완료 처리(`finishTrack`)를 실행하지 않고 즉시 `queue[0]`을 처음부터 재생합니다.
   - **재생 속도 조절**: `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x` 프리셋을 지원하며 음정 유지(`preservesPitch`)가 적용됩니다. 선택한 속도는 기기(IndexedDB)에 저장되어 곡이 바뀌거나 새로고침해도 유지됩니다.
-  - **구간 반복 (`[` / `]`)**: 재생 컨트롤 최상단 2열의 직각 모서리 파스텔 블루 버튼(미설정 시 `[` / `]` 기호만 표시, 설정 시 타임스탬프 표시)으로 시작·끝 지점을 지정합니다. 시작 지점 없이 `]`를 누르면 0.5초 이상일 때 `0:00 ~ 현재 시간`을 반복하며, 구간 반복 중 `ended`가 발생해도 곡 완료로 집계하지 않고 시작 지점으로 되감습니다(곡 변경·재시작·정지 시 자동 해제).
+  - **구간 반복 (`[` / `녹음` / `]`) 및 구간 녹음 목록**: 재생 컨트롤 최상단 3열에 직각 모서리 파스텔 블루 `[` / `]` 버튼과 가운데 `녹음` 버튼(`#btn-loop-record`)을 배치했습니다. 반복 구간이 활성화된 상태에서 `녹음`을 누르면 Web Audio API로 해당 구간만 모노 16-bit WAV(최대 24kHz, 3분 제한)로 추출해 Google Drive의 `setshuffle_recordings` 하위 폴더에 저장합니다. 플레이어 하단 **구간 녹음** 패널에서 항목을 터치해 바로 재생/정지할 수 있으며, `삭제` → `확인`(3초 자동 복귀) 2단계 터치로 휴지통 이동이 가능합니다. 시작 지점 없이 `]`를 누르면 0.5초 이상일 때 `0:00 ~ 현재 시간`을 반복하며, 구간 반복 중 `ended`가 발생해도 곡 완료로 집계하지 않고 시작 지점으로 되감습니다(곡 변경·재시작·정지 시 자동 해제).
   - 최초 재생은 반드시 사용자가 재생 버튼을 눌러 시작합니다.
 - **폴더 동기화 & `play_history.json` 보호**
   - 선택한 폴더 바로 아래의 MP3만 대상이며 하위 폴더는 제외합니다.
@@ -53,6 +54,7 @@
 │   ├── drive.js        # GIS 인증, Google Picker, Drive API v3 연동 모듈
 │   ├── storage.js      # IndexedDB 저장소 + 직렬 업로드/충돌 복구 큐
 │   ├── player.js       # 오디오 재생, 프리페치/Blob 해제, Media Session, UI 렌더링
+│   ├── recorder.js     # 반복 구간 WAV 추출·인코딩 및 녹음 메타데이터 모듈
 │   └── app.js          # 모듈 간 오케스트레이션
 ├── tests/
 │   ├── state.test.js   # 상태 로직 자동 테스트 (node --test)
@@ -172,6 +174,10 @@ node --test tests/state.test.js tests/sync.test.js
 - 수동 `play_history.json` 쓰기 `403`/`404` 권한 오류 분기
 - 손상된 `play_history.json` 및 2개 이상 중복 파일 감지
 - 구간 반복 시작(`[`) / 끝(`]`) 상태 전이(`toggleLoopStart`, `toggleLoopEnd`) 및 `shouldLoopBack` 판정
+- 재생 위치(`playback_position`) 저장·반올림·중복 방지·검증 및 완료/건너뛰기/현재 곡 삭제/초기화 시 제거
+- `keepalive` 업로드로 원격과 동일 상태일 때(`areStatesEqual`) `SyncCoordinator` 충돌 없이 동기화 처리
+- `setshuffle_recordings` 폴더 식별/MP3 제외, Drive `keepalive` PATCH 및 녹음 폴더·업로드·목록·휴지통 API 호출
+- `js/recorder.js` WAV 인코딩(RIFF/WAVE 헤더·모노 다운믹스·다운샘플·3분 제한) 및 메타데이터 직렬화/파싱 왕복 검증
 
 ---
 
@@ -216,3 +222,7 @@ node --test tests/state.test.js tests/sync.test.js
 ## [2026-12-24 08:43] 업데이트 이력 (Commit ID: 7503b81)
 - **수정 내용**: 재생 컨트롤 최상단(3행 레이아웃)에 아래 `이전`/`이후` 버튼과 동일한 직각 모서리·1/2 너비·동일 높이(`48px`, `max-height: 680px`에서 `44px`)의 구간 반복 시작(`[`)·끝(`]`) 버튼과 옅은 파스텔 블루 배경 토큰(라이트 `#EBF4FF` / 다크 `#14253B`) 추가, 기본 텍스트 제거 후 기호만 표시(설정 시 타임스탬프 표시), 진행 막대 A-B 구간 표시(`#progress-loop-range`), `toggleLoopStart`/`toggleLoopEnd`/`shouldLoopBack` 순수 로직 및 `ended` 완료 보호 구현(`index.html`, `styles.css`, `js/player.js`, `tests/sync.test.js`)
 - **검증 결과**: `node --check js/player.js js/app.js` 통과, `node --test tests/state.test.js tests/sync.test.js` 24/24 통과, `/scratchpad` 브라우저 시각 검증(라이트/다크/낮은 뷰포트 4버튼 동일 치수·`0px` 모서리·HTTP 200·앱 오류 0건 확인; `evaluate_script` 권한 제한 항목 제외)
+
+## [2026-12-24 18:08] 업데이트 이력 (Commit ID: bbcec7e)
+- **수정 내용**: 재생 위치 자동 저장·이어 듣기(`playback_position`, 일시정지 1분 경과 및 `visibilitychange`/`pagehide`/`beforeunload` `keepalive` PATCH 저장, `areStatesEqual` 충돌 방지), `[`·`]` 사이 구간 녹음 버튼(`#btn-loop-record`, 3열 레이아웃) 및 Web Audio 모노 16-bit WAV 구간 추출(`js/recorder.js`), Google Drive `setshuffle_recordings` 하위 폴더 업로드/목록/휴지통 삭제(`js/drive.js`), 플레이어 하단 터치 재생 `구간 녹음` 목록(`#recordings-panel`, `#clip-audio-element`), Pages 배포 워크플로에 `js/recorder.js` 포함(`.github/workflows/deploy.yml`)
+- **검증 결과**: `node --check` 6개 JS 모듈(`state.js`, `recorder.js`, `drive.js`, `storage.js`, `player.js`, `app.js`) 통과, `node --test tests/state.test.js tests/sync.test.js` 30/30 통과
