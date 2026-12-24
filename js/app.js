@@ -733,8 +733,9 @@ async function handleRecordLoop({ trackId, start, end }) {
       ...appState.recordings.filter((item) => item.id !== clipItem.id),
     ];
     await persistRecordingsCache(appState.folderId);
+    ui.clearLoop({ silent: true });
     renderCurrentUI();
-    ui.showToast('구간 녹음을 Google Drive에 저장했습니다.');
+    ui.showToast('구간 녹음을 Google Drive에 저장했습니다. (구간 반복 해제)');
   } catch (err) {
     if (err instanceof TokenExpiredError) {
       authManager.markExpired();
